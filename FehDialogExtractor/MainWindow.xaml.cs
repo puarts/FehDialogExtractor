@@ -10,6 +10,8 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media.Imaging;
+using System.ComponentModel;
+using System.Windows.Media;
 
 namespace FehDialogExtractor
 {
@@ -20,17 +22,23 @@ namespace FehDialogExtractor
         private TextBox? _extractedTextBox;
         private WebView2? _webViewControl;
         private MainViewModel _viewModel;
+        private double _imageScale = 1.0;
+        private const double MinImageScale = 0.1;
+        private const double MaxImageScale = 5.0;
 
         public MainWindow()
         {
             // テーマ初期化（OS の設定に従う）
-            ThemeManager.Initialize(followOs: true);
+            //ThemeManager.Initialize(followOs: true);
 
             _viewModel = new MainViewModel();
             InitializeComponent();
 
             // Set DataContext for bindings
             DataContext = _viewModel;
+
+            // listen for viewmodel changes (reset zoom when image changes)
+            _viewModel.PropertyChanged += ViewModel_PropertyChanged;
 
             // Resolve controls by name instead of relying on generated fields
             _previewImage = FindName("PreviewImage") as Image;
@@ -58,24 +66,75 @@ namespace FehDialogExtractor
             if (_viewModel.PreviewImage != null && _previewImage != null)
                 _previewImage.Source = _viewModel.PreviewImage;
 
+            // ensure preview image has a scale transform
+            if (_previewImage != null)
+            {
+                _previewImage.LayoutTransform = new ScaleTransform(_imageScale, _imageScale);
+            }
+
             Loaded += MainWindow_Loaded;
+        }
+
+        private void PreviewImage_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+        {
+            if (Keyboard.IsKeyDown(Key.LeftCtrl) || Keyboard.IsKeyDown(Key.RightCtrl))
+            {
+                // Zoom relative to wheel delta
+                var deltaSteps = e.Delta / 120.0; // standard wheel delta
+                var zoomFactor = Math.Pow(1.1, deltaSteps);
+                _imageScale *= zoomFactor;
+                _imageScale = Math.Max(MinImageScale, Math.Min(MaxImageScale, _imageScale));
+
+                if (_previewImage == null)
+                    _previewImage = FindName("PreviewImage") as Image;
+
+                if (_previewImage != null)
+                {
+                    if (!(_previewImage.LayoutTransform is ScaleTransform st))
+                    {
+                        st = new ScaleTransform(_imageScale, _imageScale);
+                        _previewImage.RenderTransform = st;
+                        _previewImage.RenderTransformOrigin = new Point(0.5, 0.5);
+                    }
+                    else
+                    {
+                        st.ScaleX = _imageScale;
+                        st.ScaleY = _imageScale;
+                    }
+                }
+
+                // prevent scrolling when zooming
+                e.Handled = true;
+            }
+        }
+
+        private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(MainViewModel.PreviewImage))
+            {
+                Dispatcher.Invoke(() => ResetImageScale());
+            }
+        }
+
+        private void ResetImageScale()
+        {
+            _imageScale = 1.0;
+            if (_previewImage == null)
+                _previewImage = FindName("PreviewImage") as Image;
+            if (_previewImage != null)
+            {
+                _previewImage.RenderTransformOrigin = new Point(0.5, 0.5);
+                _previewImage.RenderTransform = new ScaleTransform(_imageScale, _imageScale);
+            }
         }
 
         private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
         {
-            _viewModel.UrlText = "https://www.youtube.com/watch?v=M4tG0AuhgRM";
+            //_viewModel.UrlText = "https://www.youtube.com/watch?v=M4tG0AuhgRM";
             await _viewModel.NavigateToUrlAsync(webView, _viewModel.UrlText);
         }
 
-        // Ctrl+T でテーマ切替
-        private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
-        {
-            if (e.Key == Key.T && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
-            {
-                ThemeManager.ToggleTheme();
-                e.Handled = true;
-            }
-        }
+        // (theme switching removed)
 
         // Title bar drag and double-click to maximize
         private void TitleBar_MouseDown(object sender, MouseButtonEventArgs e)
@@ -111,6 +170,57 @@ namespace FehDialogExtractor
         private void ToggleWindowState()
         {
             WindowState = (WindowState == WindowState.Maximized) ? WindowState.Normal : WindowState.Maximized;
+        }
+
+        private void PreviewImage_PreviewDragOver(object sender, DragEventArgs e)
+        {
+            // Allow copy if a file with image extension is dragged
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                var files = e.Data.GetData(DataFormats.FileDrop) as string[];
+                if (files != null && files.Length > 0)
+                {
+                    var ext = System.IO.Path.GetExtension(files[0])?.ToLowerInvariant();
+                    if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".gif" || ext == ".tif" || ext == ".tiff")
+                    {
+                        e.Effects = DragDropEffects.Copy;
+                        e.Handled = true; // only mark handled when we accept the drag
+                        return;
+                    }
+                }
+            }
+
+            // for other drags do not mark handled so other controls (GridSplitter etc.) receive mouse input
+            e.Effects = DragDropEffects.None;
+        }
+
+        private void PreviewImage_PreviewDrop(object sender, DragEventArgs e)
+        {
+            try
+            {
+                if (e.Data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    var files = e.Data.GetData(DataFormats.FileDrop) as string[];
+                    if (files != null && files.Length > 0)
+                    {
+                        var path = files[0];
+                        // Validate extension
+                        var ext = System.IO.Path.GetExtension(path)?.ToLowerInvariant();
+                        if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".gif" || ext == ".tif" || ext == ".tiff")
+                        {
+                            _viewModel.LoadImage(path);
+                            _currentImagePath = path;
+                            e.Handled = true;
+                            return;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Failed to load dropped image: " + ex.Message, "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+            // if not handled (not an image), leave unhandled so other controls can process the drop
         }
     }
 }

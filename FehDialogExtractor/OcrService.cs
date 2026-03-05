@@ -15,19 +15,149 @@ using System.Linq;
 
 namespace FehDialogExtractor
 {
+    public enum OcrMethod
+    {
+        Tesseract = 0,
+        WinRT = 1,
+        AzureVision = 2
+    }
+
+        
+
+    public class OcrSettings
+    {
+        public OcrMethod Method { get; set; } = OcrMethod.WinRT;
+        public string? TessDataPath { get; set; }
+        public string? AzureVisionEndPoint { get; set; }
+        public string? AzureVisionApiKey { get; set; }
+    }
+
     public partial class OcrService
     {
-        public string ExtractTextFromImage(string imagePath)
+        // Top-level dispatch (path-based)
+        public string ExtractTextFromImage(string imagePath, OcrMethod method, OcrSettings setting)
+        {
+            return method switch
+            {
+                OcrMethod.Tesseract => ExtractTextFromImageTesseract(imagePath, setting.TessDataPath),
+                OcrMethod.WinRT => ExtractTextFromImageWinRT(imagePath),
+                OcrMethod.AzureVision => ExtractTextFromImageAzureVision(imagePath, setting.AzureVisionEndPoint ?? throw new ArgumentNullException(nameof(setting.AzureVisionEndPoint)), setting.AzureVisionApiKey ?? throw new ArgumentNullException(nameof(setting.AzureVisionApiKey))).GetAwaiter().GetResult(),
+                _ => throw new ArgumentOutOfRangeException(nameof(method), "Unsupported OCR method")
+            };
+        }
+
+        // Top-level dispatch (stream-based)
+        public string ExtractTextFromImage(Stream imageStream, OcrMethod method, OcrSettings setting)
+        {
+            if (imageStream == null) throw new ArgumentNullException(nameof(imageStream));
+
+            return method switch
+            {
+                OcrMethod.Tesseract => ExtractTextFromImageTesseract(imageStream, setting.TessDataPath),
+                OcrMethod.WinRT => ExtractTextFromImageWinRT(imageStream),
+                OcrMethod.AzureVision => ExtractTextFromImageAzureVision(imageStream, setting.AzureVisionEndPoint ?? throw new ArgumentNullException(nameof(setting.AzureVisionEndPoint)), setting.AzureVisionApiKey ?? throw new ArgumentNullException(nameof(setting.AzureVisionApiKey))).GetAwaiter().GetResult(),
+                _ => throw new ArgumentOutOfRangeException(nameof(method), "Unsupported OCR method")
+            };
+        }
+
+        // -------------------- Azure Vision --------------------
+        public async Task<string> ExtractTextFromImageAzureVision(string imagePath, string azureVisionEndPoint, string azureVisionApiKey)
+        {
+            byte[] imageBytes = await File.ReadAllBytesAsync(imagePath);
+            using var content = new ByteArrayContent(imageBytes);
+            content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+
+            var result = await SendAzureVisionReadAsync(content, azureVisionEndPoint, azureVisionApiKey);
+            return ParseAzureVisionResult(result);
+        }
+
+        public async Task<string> ExtractTextFromImageAzureVision(Stream imageStream, string azureVisionEndPoint, string azureVisionApiKey)
+        {
+            if (imageStream == null) throw new ArgumentNullException(nameof(imageStream));
+            if (imageStream.CanSeek) imageStream.Position = 0;
+
+            using var content = new StreamContent(imageStream);
+            content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+
+            var result = await SendAzureVisionReadAsync(content, azureVisionEndPoint, azureVisionApiKey);
+            return ParseAzureVisionResult(result);
+        }
+
+        private async Task<string> SendAzureVisionReadAsync(HttpContent content, string azureVisionEndPoint, string azureVisionApiKey)
+        {
+            using var client = new HttpClient();
+            client.DefaultRequestHeaders.Add("Ocp-Apim-Subscription-Key", azureVisionApiKey);
+
+            var uri = $"{azureVisionEndPoint}vision/v3.2/read/analyze?language=ja&readingOrder=basic";
+
+            var response = await client.PostAsync(uri, content);
+            response.EnsureSuccessStatusCode();
+
+            var operationLocation = response.Headers.GetValues("Operation-Location").FirstOrDefault();
+            if (string.IsNullOrEmpty(operationLocation))
+                throw new InvalidOperationException("Azure Vision did not return Operation-Location header.");
+
+            string result;
+            while (true)
+            {
+                await Task.Delay(1000);
+                var resultResponse = await client.GetAsync(operationLocation);
+                result = await resultResponse.Content.ReadAsStringAsync();
+                if (result.Contains("\"status\":\"succeeded\"") || result.Contains("\"status\":\"failed\""))
+                    break;
+            }
+
+            return result;
+        }
+
+        private static string ParseAzureVisionResult(string result)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(result);
+                var root = doc.RootElement;
+                var sb = new StringBuilder();
+
+                if (root.TryGetProperty("analyzeResult", out var analyze) &&
+                    analyze.TryGetProperty("readResults", out var readResults) &&
+                    readResults.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var page in readResults.EnumerateArray())
+                    {
+                        if (page.TryGetProperty("lines", out var lines) && lines.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var line in lines.EnumerateArray())
+                            {
+                                if (line.TryGetProperty("text", out var textEl))
+                                {
+                                    var txt = textEl.GetString() ?? string.Empty;
+                                    if (sb.Length > 0) sb.AppendLine();
+                                    sb.Append(txt);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                return sb.ToString();
+            }
+            catch (JsonException)
+            {
+                return result;
+            }
+        }
+
+        // -------------------- WinRT OCR --------------------
+        public string ExtractTextFromImageWinRT(string imagePath, string language = "ja")
         {
             if (string.IsNullOrEmpty(imagePath)) throw new ArgumentNullException(nameof(imagePath));
             if (!File.Exists(imagePath)) throw new FileNotFoundException("Image not found", imagePath);
+
             try
             {
-                // Open the image file as a WinRT random access stream
                 using var fs = File.OpenRead(imagePath);
                 IRandomAccessStream rand = fs.AsRandomAccessStream();
 
-                // Create a decoder and get a SoftwareBitmap
                 var decoder = BitmapDecoder.CreateAsync(rand).AsTask().GetAwaiter().GetResult();
                 using var softwareBitmap = decoder.GetSoftwareBitmapAsync().AsTask().GetAwaiter().GetResult();
 
@@ -37,8 +167,6 @@ namespace FehDialogExtractor
                 {
                     bitmapForOcr = SoftwareBitmap.Convert(softwareBitmap, BitmapPixelFormat.Gray8, BitmapAlphaMode.Ignore);
                 }
-
-        
                 catch
                 {
                     bitmapForOcr = SoftwareBitmap.Convert(softwareBitmap, BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied);
@@ -46,11 +174,8 @@ namespace FehDialogExtractor
 
                 using (bitmapForOcr)
                 {
-                    // Create OCR engine - prefer user profile languages, fall back to English
                     var ocrEngine = OcrEngine.TryCreateFromUserProfileLanguages() ?? OcrEngine.TryCreateFromLanguage(new Language("en"));
-
                     var ocrResult = ocrEngine.RecognizeAsync(bitmapForOcr).AsTask().GetAwaiter().GetResult();
-
                     return ocrResult?.Text ?? string.Empty;
                 }
             }
@@ -60,175 +185,29 @@ namespace FehDialogExtractor
             }
         }
 
-        public async Task<string> ExtractTextFromImageAzureVision(
-            string imagePath, string azureVisionEndPoint, string azureVisionApiKey)
-        {
-            using var client = new HttpClient();
-            client.DefaultRequestHeaders.Add("Ocp-Apim-Subscription-Key", azureVisionApiKey);
+        // Backwards-compatible aliases (some callers/tests use WinRt naming)
+        public string ExtractTextFromImageWinRt(string imagePath, string language = "ja") => ExtractTextFromImageWinRT(imagePath, language);
+        public string ExtractTextFromImageWinRt(Stream imageStream, string language = "ja") => ExtractTextFromImageWinRT(imageStream, language);
 
-            // 1. Read API を呼び出し（非同期ジョブ）
-            var uri = $"{azureVisionEndPoint}vision/v3.2/read/analyze?language=ja&readingOrder=basic";
-
-            byte[] imageBytes = await File.ReadAllBytesAsync(imagePath);
-            using var content = new ByteArrayContent(imageBytes);
-            content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-
-
-            // OCR リクエスト送信
-            var response = await client.PostAsync(uri, content);
-            response.EnsureSuccessStatusCode();
-
-            // 結果取得用の Operation-Location ヘッダ
-            var operationLocation = response.Headers.GetValues("Operation-Location").FirstOrDefault();
-
-            // 2. 結果が出るまでポーリング
-            string result;
-            while (true)
-            {
-                await Task.Delay(1000);
-                var resultResponse = await client.GetAsync(operationLocation);
-                result = await resultResponse.Content.ReadAsStringAsync();
-
-                if (result.Contains("\"status\":\"succeeded\"") || result.Contains("\"status\":\"failed\""))
-                    break;
-            }
-
-            // Parse JSON and extract recognized text (lines[].text) from analyzeResult.readResults
-            try
-            {
-                using var doc = JsonDocument.Parse(result);
-                var root = doc.RootElement;
-                var sb = new StringBuilder();
-
-                if (root.TryGetProperty("analyzeResult", out var analyze) &&
-                    analyze.TryGetProperty("readResults", out var readResults) &&
-                    readResults.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var page in readResults.EnumerateArray())
-                    {
-                        if (page.TryGetProperty("lines", out var lines) && lines.ValueKind == JsonValueKind.Array)
-                        {
-                            foreach (var line in lines.EnumerateArray())
-                            {
-                                if (line.TryGetProperty("text", out var textEl))
-                                {
-                                    var txt = textEl.GetString() ?? string.Empty;
-                                    if (sb.Length > 0) sb.AppendLine();
-                                    sb.Append(txt);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                return sb.ToString();
-            }
-            catch (JsonException)
-            {
-                // If parsing fails, return raw result
-                return result;
-            }
-        }
-
-        /// <summary>
-        /// Extracts text from the given image stream using Azure Vision Read API.
-        /// </summary>
-        /// <param name="imageStream">Stream containing image bytes (will be read from current position).</param>
-        /// <returns>Recognized text.</returns>
-        public async Task<string> ExtractTextFromImageAzureVision(
-            Stream imageStream, string azureVisionEndPoint, string azureVisionApiKey)
+        public string ExtractTextFromImageWinRT(Stream imageStream, string language = "ja")
         {
             if (imageStream == null) throw new ArgumentNullException(nameof(imageStream));
 
-            using var client = new HttpClient();
-            client.DefaultRequestHeaders.Add("Ocp-Apim-Subscription-Key", azureVisionApiKey);
-
-            // 1. Read API を呼び出し（非同期ジョブ）
-            var uri = $"{azureVisionEndPoint}vision/v3.2/read/analyze?language=ja&readingOrder=basic";
-
-            if (imageStream.CanSeek)
-                imageStream.Position = 0;
-
-            using var content = new StreamContent(imageStream);
-            content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-
-            // OCR リクエスト送信
-            var response = await client.PostAsync(uri, content);
-            response.EnsureSuccessStatusCode();
-
-            // 結果取得用の Operation-Location ヘッダ
-            var operationLocation = response.Headers.GetValues("Operation-Location").FirstOrDefault();
-
-            // 2. 結果が出るまでポーリング
-            string result;
-            while (true)
-            {
-                await Task.Delay(1000);
-                var resultResponse = await client.GetAsync(operationLocation);
-                result = await resultResponse.Content.ReadAsStringAsync();
-
-                if (result.Contains("\"status\":\"succeeded\"") || result.Contains("\"status\":\"failed\""))
-                    break;
-            }
-
-            // Parse JSON and extract recognized text (lines[].text) from analyzeResult.readResults
             try
             {
-                using var doc = JsonDocument.Parse(result);
-                var root = doc.RootElement;
-                var sb = new StringBuilder();
+                if (imageStream.CanSeek) imageStream.Position = 0;
 
-                if (root.TryGetProperty("analyzeResult", out var analyze) &&
-                    analyze.TryGetProperty("readResults", out var readResults) &&
-                    readResults.ValueKind == JsonValueKind.Array)
+                using var mem = new InMemoryRandomAccessStream();
+                using (var outStream = mem.AsStreamForWrite())
                 {
-                    foreach (var page in readResults.EnumerateArray())
-                    {
-                        if (page.TryGetProperty("lines", out var lines) && lines.ValueKind == JsonValueKind.Array)
-                        {
-                            foreach (var line in lines.EnumerateArray())
-                            {
-                                if (line.TryGetProperty("text", out var textEl))
-                                {
-                                    var txt = textEl.GetString() ?? string.Empty;
-                                    if (sb.Length > 0) sb.AppendLine();
-                                    sb.Append(txt);
-                                }
-                            }
-                        }
-                    }
+                    imageStream.CopyTo(outStream);
+                    outStream.Flush();
                 }
 
-                return sb.ToString();
-            }
-            catch (JsonException)
-            {
-                // If parsing fails, return raw result
-                return result;
-            }
-        }
-
-        /// <summary>
-        /// WinRT OCR を言語指定で実行します。日本語指定は例: "ja" または "ja-JP" を渡してください。
-        /// 既定は "ja"（日本語）です。
-        /// </summary>
-        /// <param name="imagePath">画像ファイルのフルパス</param>
-        /// <param name="language">BCP-47 形式の言語タグ（例: "ja"、"ja-JP"、"en"）</param>
-        /// <returns>抽出したテキスト（空文字列あり得る）</returns>
-        public string ExtractTextFromImageWinRt(string imagePath, string language = "ja")
-        {
-            if (string.IsNullOrEmpty(imagePath)) throw new ArgumentNullException(nameof(imagePath));
-            if (!File.Exists(imagePath)) throw new FileNotFoundException("Image not found", imagePath);
-
-            try
-            {
-                using var fs = File.OpenRead(imagePath);
-                IRandomAccessStream rand = fs.AsRandomAccessStream();
-
-                var decoder = BitmapDecoder.CreateAsync(rand).AsTask().GetAwaiter().GetResult();
+                mem.Seek(0);
+                var decoder = BitmapDecoder.CreateAsync(mem).AsTask().GetAwaiter().GetResult();
                 using var softwareBitmap = decoder.GetSoftwareBitmapAsync().AsTask().GetAwaiter().GetResult();
 
-                // Prepare bitmap for OCR
                 SoftwareBitmap bitmapForOcr;
                 try
                 {
@@ -239,30 +218,21 @@ namespace FehDialogExtractor
                     bitmapForOcr = SoftwareBitmap.Convert(softwareBitmap, BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied);
                 }
 
-                bool skipsGrayScaleConversion = true;
                 using (bitmapForOcr)
                 {
                     using var grayScaleBitmapForOcr2 = ResizeAndConvertToGray(bitmapForOcr);
-                    var grayScaleBitmapForOcr = skipsGrayScaleConversion ? bitmapForOcr : grayScaleBitmapForOcr2;
+                    var grayScaleBitmapForOcr = bitmapForOcr;
 
-                    // Try to create engine with requested language first, then fallback to user profile languages
                     OcrEngine? ocrEngine = null;
                     try
                     {
                         var lang = new Language(language);
                         ocrEngine = OcrEngine.TryCreateFromLanguage(lang);
                     }
-                    catch
-                    {
-                        // ignore language parse errors - will fallback below
-                    }
+                    catch { }
 
                     ocrEngine ??= OcrEngine.TryCreateFromUserProfileLanguages();
-
-                    if (ocrEngine == null)
-                    {
-                        throw new InvalidOperationException($"Failed to create OcrEngine for language '{language}' or user profile languages.");
-                    }
+                    if (ocrEngine == null) throw new InvalidOperationException($"Failed to create OcrEngine for language '{language}' or user profile languages.");
 
                     var ocrResult = ocrEngine.RecognizeAsync(grayScaleBitmapForOcr).AsTask().GetAwaiter().GetResult();
                     var recognized = ocrResult?.Text ?? string.Empty;
@@ -275,16 +245,8 @@ namespace FehDialogExtractor
             }
         }
 
-        /// <summary>
-        /// Extracts text from the given image using the Tesseract assembly.
-        /// This method uses reflection so the code can provide clear runtime errors
-        /// when Tesseract or tessdata are missing.
-        /// </summary>
-        /// <param name="imagePath">Full path to image file.</param>
-        /// <param name="tessDataPath">Optional tessdata folder path. If null the executable directory + "tessdata" is used.</param>
-        /// <param name="language">Language code for Tesseract (default: "eng").</param>
-        /// <returns>Extracted text (may be empty string).</returns>
-        public string ExtractTextFromImage(string imagePath, string? tessDataPath = null, string language = "eng")
+        // -------------------- Tesseract --------------------
+        public string ExtractTextFromImageTesseract(string imagePath, string? tessDataPath = null, string language = "eng")
         {
             if (string.IsNullOrEmpty(imagePath)) throw new ArgumentNullException(nameof(imagePath));
             if (!File.Exists(imagePath)) throw new FileNotFoundException("Image not found", imagePath);
@@ -294,20 +256,33 @@ namespace FehDialogExtractor
 
             try
             {
-                // Use Tesseract native API directly instead of reflection.
-                // Explicitly specify EngineMode.Default for compatibility with versions that require it.
                 using var engine = new TesseractEngine(tessDataPath, language, EngineMode.Default);
                 using var pix = Pix.LoadFromFile(imagePath);
                 using var page = engine.Process(pix);
 
                 var text = page.GetText();
-
                 return text ?? string.Empty;
             }
             catch (Exception ex)
             {
-                // Wrap any Tesseract exceptions for clearer diagnostics
                 throw new InvalidOperationException("Tesseract invocation failed.", ex);
+            }
+        }
+
+        public string ExtractTextFromImageTesseract(Stream imageStream, string? tessDataPath = null, string language = "eng")
+        {
+            if (imageStream == null) throw new ArgumentNullException(nameof(imageStream));
+
+            var tempPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString() + ".tmpimg");
+            try
+            {
+                if (imageStream.CanSeek) imageStream.Position = 0;
+                using (var fs = File.Create(tempPath)) imageStream.CopyTo(fs);
+                return ExtractTextFromImageTesseract(tempPath, tessDataPath, language);
+            }
+            finally
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
             }
         }
 
@@ -318,7 +293,6 @@ namespace FehDialogExtractor
             if (src == null) throw new ArgumentNullException(nameof(src));
             if (scale <= 1) return SoftwareBitmap.Convert(src, BitmapPixelFormat.Gray8, BitmapAlphaMode.Ignore);
 
-            // Encoder にセットするため Bgra8 に変換
             var toEncode = src.BitmapPixelFormat == BitmapPixelFormat.Bgra8
                 ? src
                 : SoftwareBitmap.Convert(src, BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied);
@@ -330,7 +304,6 @@ namespace FehDialogExtractor
             encoder.BitmapTransform.ScaledWidth = (uint)(src.PixelWidth * scale);
             encoder.BitmapTransform.ScaledHeight = (uint)(src.PixelHeight * scale);
 
-            // フラッシュしてストリームに書き込む
             encoder.FlushAsync().AsTask().GetAwaiter().GetResult();
 
             mem.Seek(0);

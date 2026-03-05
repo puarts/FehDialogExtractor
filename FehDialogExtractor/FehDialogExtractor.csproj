@@ -13,4 +13,8 @@
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.1404.49" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Folder Include="Themes\" />
+  </ItemGroup>
+
 </Project>

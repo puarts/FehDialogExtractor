@@ -80,7 +80,7 @@ namespace FehDialogExtractorTest
             try
             {
                 // Pass explicit tessDataPath and Japanese language code so OcrService uses the correct data
-                result = svc.ExtractTextFromImage(samplePath, tessData, "jpn");
+                result = svc.ExtractTextFromImageTesseract(samplePath, tessData, "jpn");
             }
             catch (Exception ex)
             {

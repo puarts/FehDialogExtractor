@@ -21,6 +21,7 @@ namespace FehDialogExtractor
         private string? _currentImagePath;
         private string _extractedText = string.Empty;
         private BitmapImage? _previewImage;
+        private OcrMethod _selectedOcrMethod = OcrMethod.WinRT;
 
         public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -64,6 +65,21 @@ namespace FehDialogExtractor
             }
         }
 
+        public OcrMethod SelectedOcrMethod
+        {
+            get => _selectedOcrMethod;
+            set
+            {
+                if (_selectedOcrMethod != value)
+                {
+                    _selectedOcrMethod = value;
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(SelectedOcrMethod)));
+                }
+            }
+        }
+
+        public Array OcrMethods => Enum.GetValues(typeof(OcrMethod));
+
         public MainViewModel()
         {
             NavigateCommand = new AsyncRelayCommand(async p =>
@@ -99,7 +115,39 @@ namespace FehDialogExtractor
                 }
             });
 
-            ExtractCommand = new AsyncRelayCommand(async p => await ExtractTextFromCurrentImageAsync());
+            ExtractCommand = new AsyncRelayCommand(async p =>
+            {
+                if (string.IsNullOrEmpty(_currentImagePath) || !File.Exists(_currentImagePath))
+                {
+                    ExtractedText = "Open an image first.";
+                    return;
+                }
+
+                try
+                {
+                    var ocr = new OcrService();
+
+                    var settings = new OcrSettings();
+                    if (SelectedOcrMethod == OcrMethod.AzureVision)
+                    {
+                        var azure = AzureVisionSettings.LoadAzureVisionSettings(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "../../../azurevision.json"));
+                        settings.AzureVisionEndPoint = azure.Endpoint;
+                        settings.AzureVisionApiKey = azure.ApiKey;
+                    }
+
+                    // Run OCR on background thread to avoid blocking UI
+                    var text = await Task.Run(() => ocr.ExtractTextFromImage(_currentImagePath, SelectedOcrMethod, settings));
+                    ExtractedText = text ?? string.Empty;
+                }
+                catch (FileNotFoundException)
+                {
+                    ExtractedText = "tessdata not found or image missing.";
+                }
+                catch (Exception ex)
+                {
+                    ExtractedText = "OCR failed: " + ex.Message;
+                }
+            });
 
             SaveCommand = new RelayCommand(p =>
             {

@@ -10,68 +10,13 @@
     Title="テキスト抽出君"
     Width="900"
     Height="600"
-    Background="{DynamicResource WindowBackgroundBrush}"
-    Foreground="{DynamicResource ControlForegroundBrush}"
-    PreviewKeyDown="Window_PreviewKeyDown"
     mc:Ignorable="d">
-
-    <shell:WindowChrome.WindowChrome>
-        <shell:WindowChrome CaptionHeight="36" ResizeBorderThickness="6" />
-    </shell:WindowChrome.WindowChrome>
 
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-
-        <!--  Custom title bar  -->
-        <Border
-            x:Name="TitleBar"
-            Grid.Row="0"
-            Padding="6"
-            Background="{DynamicResource WindowBackgroundBrush}">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <TextBlock
-                    VerticalAlignment="Center"
-                    FontWeight="Bold"
-                    Foreground="{DynamicResource ControlForegroundBrush}"
-                    Text="テキスト抽出君" />
-                <StackPanel
-                    Grid.Column="1"
-                    HorizontalAlignment="Right"
-                    Orientation="Horizontal">
-                    <Button
-                        x:Name="MinimizeButton"
-                        Width="36"
-                        Height="24"
-                        Margin="2"
-                        Background="{DynamicResource ControlBackgroundBrush}"
-                        Content="—"
-                        Foreground="{DynamicResource ControlForegroundBrush}" />
-                    <Button
-                        x:Name="MaximizeButton"
-                        Width="36"
-                        Height="24"
-                        Margin="2"
-                        Background="{DynamicResource ControlBackgroundBrush}"
-                        Content="☐"
-                        Foreground="{DynamicResource ControlForegroundBrush}" />
-                    <Button
-                        x:Name="CloseButton"
-                        Width="36"
-                        Height="24"
-                        Margin="2"
-                        Background="Transparent"
-                        Content="✕"
-                        Foreground="{DynamicResource ControlForegroundBrush}" />
-                </StackPanel>
-            </Grid>
-        </Border>
 
         <Grid Grid.Row="1" Margin="8">
             <Grid.ColumnDefinitions>
@@ -135,38 +80,77 @@
                         Padding="4"
                         BorderBrush="Gray"
                         BorderThickness="1">
-                        <StackPanel>
-                            <Image
-                                x:Name="PreviewImage"
-                                Height="480"
-                                Source="{Binding PreviewImage}"
-                                Stretch="Uniform" />
-                            <StackPanel
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+
+                            <!--  Image fills available space; ScrollViewer provides scroll when the window is smaller  -->
+                            <ScrollViewer
+                                x:Name="PreviewScrollViewer"
+                                Grid.Row="0"
+                                AllowDrop="True"
+                                Background="Transparent"
+                                PreviewMouseWheel="PreviewImage_PreviewMouseWheel"
+                                HorizontalScrollBarVisibility="Auto"
+                                PreviewDragOver="PreviewImage_PreviewDragOver"
+                                PreviewDrop="PreviewImage_PreviewDrop"
+                                VerticalScrollBarVisibility="Auto">
+                                <Grid>
+                                    <Image
+                                        x:Name="PreviewImage"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
+                                        Source="{Binding PreviewImage}"
+                                        Stretch="Uniform" />
+
+                                    <TextBlock
+                                        Padding="8"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
+                                        FontSize="16"
+                                        Foreground="{DynamicResource ControlForegroundBrush}"
+                                        Opacity="0.6"
+                                        Text="画像をドラッグ&amp;ドロップで開く"
+                                        TextAlignment="Center">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding PreviewImage}" Value="{x:Null}">
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </Grid>
+                            </ScrollViewer>
+
+                            <WrapPanel
+                                Grid.Row="1"
+                                MinHeight="36"
                                 Margin="0,8,0,0"
                                 HorizontalAlignment="Left"
+                                ItemHeight="32"
+                                ItemWidth="Auto"
                                 Orientation="Horizontal">
-                                <Button
-                                    x:Name="OpenImageButton"
-                                    Width="110"
+                                <ComboBox
+                                    Width="160"
                                     Margin="0,0,8,0"
-                                    Command="{Binding OpenImageCommand}">
-                                    Open Image...
-                                </Button>
+                                    HorizontalAlignment="Left"
+                                    ItemsSource="{Binding OcrMethods}"
+                                    SelectedItem="{Binding SelectedOcrMethod, Mode=TwoWay}" />
                                 <Button
                                     x:Name="ExtractButton"
                                     Width="110"
                                     Margin="0,0,8,0"
                                     Command="{Binding ExtractCommand}">
-                                    Extract OCR
+                                    テキスト抽出
                                 </Button>
-                                <Button
-                                    x:Name="SaveButton"
-                                    Width="110"
-                                    Command="{Binding SaveCommand}">
-                                    Save Text...
-                                </Button>
-                            </StackPanel>
-                        </StackPanel>
+                            </WrapPanel>
+                        </Grid>
                     </Border>
                 </TabItem>
             </TabControl>
@@ -176,7 +160,8 @@
                 Width="6"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Stretch"
-                Background="{DynamicResource BorderBrushColor}"
+                Panel.ZIndex="100"
+                Cursor="SizeWE"
                 ResizeBehavior="PreviousAndNext"
                 ResizeDirection="Columns"
                 ShowsPreview="True" />
