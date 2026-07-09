@@ -10,6 +10,7 @@
     Title="テキスト抽出君"
     Width="900"
     Height="600"
+    d:DataContext="{d:DesignInstance Type=local:MainViewModel}"
     mc:Ignorable="d">
 
     <Grid>
@@ -60,15 +61,32 @@
                                 CommandParameter="{Binding ElementName=webView}"
                                 Content="更新" />
                         </Grid>
-                        <Button
-                            x:Name="CaptureButton"
-                            Grid.Row="1"
-                            Width="120"
-                            Margin="0,0,0,4"
-                            HorizontalAlignment="Left"
-                            Command="{Binding CaptureCommand}"
-                            CommandParameter="{Binding ElementName=webView}"
-                            Content="テキストを抽出" />
+                        <StackPanel Grid.Row="1" Orientation="Horizontal">
+                            <Button
+                                x:Name="CaptureButton"
+                                Width="120"
+                                Margin="0,0,0,4"
+                                HorizontalAlignment="Left"
+                                Command="{Binding CaptureCommand}"
+                                CommandParameter="{Binding ElementName=webView}"
+                                Content="テキストを抽出" />
+                            <Button
+                                Width="120"
+                                Margin="0,0,0,4"
+                                Command="{Binding StartCaptureImagesCommand}"
+                                CommandParameter="{Binding ElementName=webView}">
+                                <Button.Style>
+                                    <Style TargetType="Button">
+                                        <Setter Property="Content" Value="キャプチャ開始" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsCapturing}" Value="True">
+                                                <Setter Property="Content" Value="キャプチャ中..." />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                            </Button>
+                        </StackPanel>
                         <Border Grid.Row="2" BorderThickness="1">
                             <wv2:WebView2 x:Name="webView" />
                         </Border>
@@ -92,10 +110,10 @@
                                 Grid.Row="0"
                                 AllowDrop="True"
                                 Background="Transparent"
-                                PreviewMouseWheel="PreviewImage_PreviewMouseWheel"
                                 HorizontalScrollBarVisibility="Auto"
                                 PreviewDragOver="PreviewImage_PreviewDragOver"
                                 PreviewDrop="PreviewImage_PreviewDrop"
+                                PreviewMouseWheel="PreviewImage_PreviewMouseWheel"
                                 VerticalScrollBarVisibility="Auto">
                                 <Grid>
                                     <Image

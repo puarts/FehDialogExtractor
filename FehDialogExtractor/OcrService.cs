@@ -12,6 +12,7 @@ using Windows.Graphics.Imaging;
 using Windows.Media.Ocr;
 using Windows.Storage.Streams;
 using System.Linq;
+using SnippingToolOcr;
 
 namespace FehDialogExtractor
 {
@@ -19,7 +20,8 @@ namespace FehDialogExtractor
     {
         Tesseract = 0,
         WinRT = 1,
-        AzureVision = 2
+        AzureVision = 2,
+        SnippingToolOcr = 3
     }
 
         
@@ -42,6 +44,7 @@ namespace FehDialogExtractor
                 OcrMethod.Tesseract => ExtractTextFromImageTesseract(imagePath, setting.TessDataPath),
                 OcrMethod.WinRT => ExtractTextFromImageWinRT(imagePath),
                 OcrMethod.AzureVision => ExtractTextFromImageAzureVision(imagePath, setting.AzureVisionEndPoint ?? throw new ArgumentNullException(nameof(setting.AzureVisionEndPoint)), setting.AzureVisionApiKey ?? throw new ArgumentNullException(nameof(setting.AzureVisionApiKey))).GetAwaiter().GetResult(),
+                OcrMethod.SnippingToolOcr => ExtractTextFromImageSnippingToolOcr(imagePath),
                 _ => throw new ArgumentOutOfRangeException(nameof(method), "Unsupported OCR method")
             };
         }
@@ -56,6 +59,7 @@ namespace FehDialogExtractor
                 OcrMethod.Tesseract => ExtractTextFromImageTesseract(imageStream, setting.TessDataPath),
                 OcrMethod.WinRT => ExtractTextFromImageWinRT(imageStream),
                 OcrMethod.AzureVision => ExtractTextFromImageAzureVision(imageStream, setting.AzureVisionEndPoint ?? throw new ArgumentNullException(nameof(setting.AzureVisionEndPoint)), setting.AzureVisionApiKey ?? throw new ArgumentNullException(nameof(setting.AzureVisionApiKey))).GetAwaiter().GetResult(),
+                OcrMethod.SnippingToolOcr => ExtractTextFromImageSnippingToolOcr(imageStream),
                 _ => throw new ArgumentOutOfRangeException(nameof(method), "Unsupported OCR method")
             };
         }
@@ -144,6 +148,56 @@ namespace FehDialogExtractor
             catch (JsonException)
             {
                 return result;
+            }
+        }
+
+        // -------------------- SnippingToolOcr --------------------
+        public string ExtractTextFromImageSnippingToolOcr(string imagePath)
+        {
+            if (string.IsNullOrEmpty(imagePath)) throw new ArgumentNullException(nameof(imagePath));
+            if (!File.Exists(imagePath)) throw new FileNotFoundException("Image not found", imagePath);
+
+            try
+            {
+                var ocr = new Ocr();
+                if (!ocr.IsAvailable)
+                    throw new InvalidOperationException("SnippingToolOcr is not available. Snipping Tool may not be installed.");
+
+                var lines = ocr.ConvertToText(imagePath);
+                if (lines == null || lines.Length == 0)
+                    return string.Empty;
+
+                var sb = new StringBuilder();
+                foreach (var line in lines)
+                {
+                    if (!string.IsNullOrEmpty(line.Text))
+                    {
+                        if (sb.Length > 0) sb.AppendLine();
+                        sb.Append(line.Text);
+                    }
+                }
+                return sb.ToString();
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException("SnippingToolOcr invocation failed.", ex);
+            }
+        }
+
+        public string ExtractTextFromImageSnippingToolOcr(Stream imageStream)
+        {
+            if (imageStream == null) throw new ArgumentNullException(nameof(imageStream));
+
+            var tempPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString() + ".tmpimg");
+            try
+            {
+                if (imageStream.CanSeek) imageStream.Position = 0;
+                using (var fs = File.Create(tempPath)) imageStream.CopyTo(fs);
+                return ExtractTextFromImageSnippingToolOcr(tempPath);
+            }
+            finally
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
             }
         }
 

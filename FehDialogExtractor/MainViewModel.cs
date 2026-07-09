@@ -1,12 +1,17 @@
 using Microsoft.Web.WebView2.Wpf;
 using Microsoft.Win32;
-using System.Windows.Input;
 using System;
 using System.ComponentModel;
 using System.IO;
 using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Windows.UI.Popups;
 
 namespace FehDialogExtractor
 {
@@ -14,9 +19,14 @@ namespace FehDialogExtractor
     {
         public ICommand NavigateCommand { get; }
         public ICommand CaptureCommand { get; }
+        public ICommand StartCaptureImagesCommand { get; }
         public ICommand OpenImageCommand { get; }
         public ICommand ExtractCommand { get; }
         public ICommand SaveCommand { get; }
+
+        private const double CaptureCorrelationThreshold = 0.925;
+        private const int CaptureComparisonWidth = 160;
+        private const int CaptureComparisonHeight = 90;
 
         private string? _currentImagePath;
         private string _extractedText = string.Empty;
@@ -38,7 +48,7 @@ namespace FehDialogExtractor
             }
         }
 
-        private string _urlText = string.Empty;
+        private string _urlText = "https://www.youtube.com/@NintendoMobile/videos";
         public string UrlText
         {
             get => _urlText;
@@ -70,15 +80,27 @@ namespace FehDialogExtractor
             get => _selectedOcrMethod;
             set
             {
-                if (_selectedOcrMethod != value)
-                {
-                    _selectedOcrMethod = value;
-                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(SelectedOcrMethod)));
-                }
+                _ = SetProperty(ref _selectedOcrMethod, value);
             }
         }
 
+        private bool SetProperty<T>(ref T field, T value, [CallerMemberName] string? propertyName = null)
+        {
+            if (EqualityComparer<T>.Default.Equals(field, value))
+                return false;
+
+            field = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+            return true;
+        }
+
         public Array OcrMethods => Enum.GetValues(typeof(OcrMethod));
+
+        public bool IsCapturing
+        {
+            get;
+            set => _ = SetProperty(ref field, value);
+        }
 
         public MainViewModel()
         {
@@ -89,6 +111,38 @@ namespace FehDialogExtractor
                     await NavigateToUrlAsync(webView, UrlText);
             });
 
+            StartCaptureImagesCommand = new AsyncRelayCommand(async p =>
+            {
+                var webView = p as WebView2 ?? throw new ArgumentException("WebView2 is required.", nameof(p));
+
+                if (webView.CoreWebView2 == null)
+                    await webView.EnsureCoreWebView2Async();
+
+                if (IsCapturing)
+                {
+                    IsCapturing = false;
+                    return;
+                }
+
+                IsCapturing = true;
+                try
+                {
+                    await CaptureImagesPeriodicallyAsync(webView);
+                }
+                catch (Exception exception)
+                {
+                    await webView.Dispatcher.InvokeAsync(async () =>
+                    {
+                        MessageDialog dialog = new($"{exception.Message}\n{exception.StackTrace}");
+                        await dialog.ShowAsync();
+                    }).Task.Unwrap();
+                }
+                finally
+                {
+                    IsCapturing = false;
+                }
+            });
+
             CaptureCommand = new AsyncRelayCommand(async p =>
             {
                 var webView = p as WebView2;
@@ -97,7 +151,20 @@ namespace FehDialogExtractor
                     var settingsPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "../../../azurevision.json");
                     try
                     {
-                        ExtractedText = await CaptureAndExtractFromWebViewAsync(webView, settingsPath);
+                        var extractedText = await CaptureAndExtractFromWebViewAsync(webView, settingsPath);
+                        extractedText = extractedText
+                            .Replace(" ", "")
+                            .Replace("·", "・")
+                            ;
+
+                        if (string.IsNullOrEmpty(ExtractedText))
+                        {
+                            ExtractedText = extractedText;
+                        }
+                        else
+                        {
+                            ExtractedText += "\n\n====================\n\n" + extractedText;
+                        }
                     }
                     catch (Exception exception)
                     {
@@ -123,30 +190,7 @@ namespace FehDialogExtractor
                     return;
                 }
 
-                try
-                {
-                    var ocr = new OcrService();
-
-                    var settings = new OcrSettings();
-                    if (SelectedOcrMethod == OcrMethod.AzureVision)
-                    {
-                        var azure = AzureVisionSettings.LoadAzureVisionSettings(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "../../../azurevision.json"));
-                        settings.AzureVisionEndPoint = azure.Endpoint;
-                        settings.AzureVisionApiKey = azure.ApiKey;
-                    }
-
-                    // Run OCR on background thread to avoid blocking UI
-                    var text = await Task.Run(() => ocr.ExtractTextFromImage(_currentImagePath, SelectedOcrMethod, settings));
-                    ExtractedText = text ?? string.Empty;
-                }
-                catch (FileNotFoundException)
-                {
-                    ExtractedText = "tessdata not found or image missing.";
-                }
-                catch (Exception ex)
-                {
-                    ExtractedText = "OCR failed: " + ex.Message;
-                }
+                ExtractedText = await ExtractTextFromImage();
             });
 
             SaveCommand = new RelayCommand(p =>
@@ -204,15 +248,203 @@ namespace FehDialogExtractor
             await webView.CoreWebView2.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png, ms);
             ms.Position = 0;
 
+            OcrMethod method = OcrMethod.SnippingToolOcr;
             var ocr = new OcrService();
-            var settings = AzureVisionSettings.LoadAzureVisionSettings(azureSettingsPath);
-            var text = await ocr.ExtractTextFromImageAzureVision(ms, settings.Endpoint, settings.ApiKey);
-            return (text ?? string.Empty)
-                .Replace("、" + Environment.NewLine, "、")
-                .Replace("かつ" + Environment.NewLine, "かつ")
-                .Replace("で" + Environment.NewLine, "で")
-                .Replace("の" + Environment.NewLine, "の")
-                ;
+            string text = string.Empty;
+            switch (method)
+            {
+                case OcrMethod.SnippingToolOcr:
+                    {
+                        text = ocr.ExtractTextFromImageSnippingToolOcr(ms);
+                    }
+                    break;
+                case OcrMethod.AzureVision:
+                    {
+                        var settings = AzureVisionSettings.LoadAzureVisionSettings(azureSettingsPath);
+                        text = await ocr.ExtractTextFromImageAzureVision(ms, settings.Endpoint, settings.ApiKey);
+                    }
+                    break;
+            }
+
+
+
+            var result = RemoveUnneccesaryLineBreaks((text), 
+                ["、", "かつ", "で", "の", "が", "を", "。", "は", "や", "に", "と", "か"]);
+            result = result.Replace(Environment.NewLine+"(", "(");
+            return result
+                .Replace("·", "・");
+        }
+
+        private async Task CaptureImagesPeriodicallyAsync(WebView2 webView)
+        {
+            var captureStartedAt = DateTime.Now;
+            var captureDirectory = Path.Combine(
+                AppDomain.CurrentDomain.BaseDirectory,
+                $"Capture-{captureStartedAt:yyyyMMdd-HHmmss}");
+            Directory.CreateDirectory(captureDirectory);
+
+            CapturedFrame? previousFrame = null;
+            var previousFrameHadHighCorrelation = false;
+
+            while (IsCapturing)
+            {
+                var currentFrame = await CaptureFrameAsync(webView, captureStartedAt);
+
+                if (previousFrame == null)
+                {
+                    previousFrame = currentFrame;
+                }
+                else
+                {
+                    var correlation = CalculateCorrelation(previousFrame.ComparisonPixels, currentFrame.ComparisonPixels);
+                    if (correlation >= CaptureCorrelationThreshold)
+                    {
+                        previousFrameHadHighCorrelation = true;
+                    }
+                    else
+                    {
+                        if (previousFrameHadHighCorrelation)
+                        {
+                            SaveCapturedFrame(captureDirectory, previousFrame);
+                        }
+
+                        previousFrame = currentFrame;
+                        previousFrameHadHighCorrelation = false;
+                    }
+                }
+
+                if (!IsCapturing)
+                    break;
+
+                await Task.Delay(TimeSpan.FromSeconds(1));
+            }
+
+            if (previousFrame != null && previousFrameHadHighCorrelation)
+            {
+                SaveCapturedFrame(captureDirectory, previousFrame);
+            }
+        }
+
+        private async Task<CapturedFrame> CaptureFrameAsync(WebView2 webView, DateTime captureStartedAt)
+        {
+            using var stream = new MemoryStream();
+            await webView.CoreWebView2.CapturePreviewAsync(
+                Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png,
+                stream);
+
+            var imageBytes = stream.ToArray();
+            var comparisonPixels = CreateComparisonPixels(imageBytes);
+            var elapsed = DateTime.Now - captureStartedAt;
+            return new CapturedFrame(imageBytes, comparisonPixels, elapsed);
+        }
+
+        private static byte[] CreateComparisonPixels(byte[] imageBytes)
+        {
+            using var stream = new MemoryStream(imageBytes);
+            var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+
+            BitmapSource source = decoder.Frames[0];
+            if (source.PixelWidth != CaptureComparisonWidth || source.PixelHeight != CaptureComparisonHeight)
+            {
+                source = new TransformedBitmap(
+                    source,
+                    new ScaleTransform(
+                        (double)CaptureComparisonWidth / source.PixelWidth,
+                        (double)CaptureComparisonHeight / source.PixelHeight));
+            }
+
+            var grayBitmap = new FormatConvertedBitmap(source, PixelFormats.Gray8, null, 0);
+            var pixels = new byte[grayBitmap.PixelWidth * grayBitmap.PixelHeight];
+            grayBitmap.CopyPixels(pixels, grayBitmap.PixelWidth, 0);
+            return pixels;
+        }
+
+        private static double CalculateCorrelation(byte[] previousPixels, byte[] currentPixels)
+        {
+            if (previousPixels.Length != currentPixels.Length)
+                return 0;
+
+            var count = previousPixels.Length;
+            double sumPrevious = 0;
+            double sumCurrent = 0;
+            double sumPreviousSquared = 0;
+            double sumCurrentSquared = 0;
+            double sumProduct = 0;
+
+            for (var i = 0; i < count; i++)
+            {
+                var previous = previousPixels[i];
+                var current = currentPixels[i];
+
+                sumPrevious += previous;
+                sumCurrent += current;
+                sumPreviousSquared += previous * previous;
+                sumCurrentSquared += current * current;
+                sumProduct += previous * current;
+            }
+
+            var numerator = (count * sumProduct) - (sumPrevious * sumCurrent);
+            var previousDenominator = (count * sumPreviousSquared) - (sumPrevious * sumPrevious);
+            var currentDenominator = (count * sumCurrentSquared) - (sumCurrent * sumCurrent);
+            var denominator = Math.Sqrt(previousDenominator * currentDenominator);
+
+            if (denominator <= double.Epsilon)
+            {
+                return previousPixels.AsSpan().SequenceEqual(currentPixels) ? 1 : 0;
+            }
+
+            return numerator / denominator;
+        }
+
+        private static void SaveCapturedFrame(string captureDirectory, CapturedFrame frame)
+        {
+            var filePath = Path.Combine(captureDirectory, $"capture-{FormatElapsedTime(frame.Elapsed)}.png");
+            File.WriteAllBytes(filePath, frame.ImageBytes);
+        }
+
+        private static string FormatElapsedTime(TimeSpan elapsed)
+        {
+            return $"{(int)elapsed.TotalHours:00}{elapsed.Minutes:00}{elapsed.Seconds:00}";
+        }
+
+        private sealed record CapturedFrame(byte[] ImageBytes, byte[] ComparisonPixels, TimeSpan Elapsed);
+
+        private async Task<string> ExtractTextFromImage()
+        {
+            try
+            {
+                var ocr = new OcrService();
+
+                var settings = new OcrSettings();
+                if (SelectedOcrMethod == OcrMethod.AzureVision)
+                {
+                    var azure = AzureVisionSettings.LoadAzureVisionSettings(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "../../../azurevision.json"));
+                    settings.AzureVisionEndPoint = azure.Endpoint;
+                    settings.AzureVisionApiKey = azure.ApiKey;
+                }
+
+                // Run OCR on background thread to avoid blocking UI
+                var text = await Task.Run(() => ocr.ExtractTextFromImage(_currentImagePath, SelectedOcrMethod, settings));
+                return text ?? string.Empty;
+            }
+            catch (FileNotFoundException)
+            {
+                return "tessdata not found or image missing.";
+            }
+            catch (Exception ex)
+            {
+                return "OCR failed: " + ex.Message;
+            }
+        }
+
+        private string RemoveUnneccesaryLineBreaks(string str, IEnumerable<string> lineEndStrings)
+        {
+            string result = str;
+            foreach (var endStr in lineEndStrings)
+            {
+                result = result.Replace(endStr + Environment.NewLine, endStr);
+            }
+            return result;
         }
 
         public async Task<string?> ExtractTextFromCurrentImageAsync()
