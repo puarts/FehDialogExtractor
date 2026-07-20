@@ -1,20 +1,22 @@
 using Microsoft.Web.WebView2.Wpf;
 using Microsoft.Win32;
-using System;
+using Microsoft.WindowsAPICodePack.Dialogs;
+using SnippingToolOcr;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
-using System.Threading;
-using System.Threading.Tasks;
+using System.Text;
+using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
-using System.Windows.Threading;
-using Windows.UI.Popups;
 
 namespace FehDialogExtractor
 {
+    public record StringConversionInfo(string Source, string Destination);
+
     public class MainViewModel : INotifyPropertyChanged
     {
         public ICommand NavigateCommand { get; }
@@ -23,6 +25,8 @@ namespace FehDialogExtractor
         public ICommand OpenImageCommand { get; }
         public ICommand ExtractCommand { get; }
         public ICommand SaveCommand { get; }
+        public ICommand RegisterSkillCommand { get; }
+        public ICommand ExtractTextFromFolderImagesCommand { get; }
 
         private const double CaptureCorrelationThreshold = 0.925;
         private const int CaptureComparisonWidth = 160;
@@ -32,6 +36,9 @@ namespace FehDialogExtractor
         private string _extractedText = string.Empty;
         private BitmapImage? _previewImage;
         private OcrMethod _selectedOcrMethod = OcrMethod.WinRT;
+        private readonly ObservableCollection<LogItem> _logs = new();
+
+        public ReadOnlyObservableCollection<LogItem> Logs { get; }
 
         public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -104,11 +111,58 @@ namespace FehDialogExtractor
 
         public MainViewModel()
         {
+            Logs = new ReadOnlyObservableCollection<LogItem>(_logs);
+
             NavigateCommand = new AsyncRelayCommand(async p =>
             {
                 var webView = p as WebView2;
                 if (webView != null)
                     await NavigateToUrlAsync(webView, UrlText);
+            });
+
+            RegisterSkillCommand = new AsyncRelayCommand(async p =>
+            {
+                var imageFolderPath = SelectFolder("スキル画像が保存されているフォルダを選択してください");
+                if (string.IsNullOrEmpty(imageFolderPath))
+                    return;
+
+                _ = Task.Run(() =>
+                {
+                    try
+                    {
+                        var ocr = new Ocr();
+                        if (!ocr.IsAvailable)
+                            throw new InvalidOperationException("SnippingToolOcr is not available. Snipping Tool may not be installed.");
+
+                        var imageFilePaths = Directory.EnumerateFiles(imageFolderPath, "*.png");
+
+                        string dbPath = @"F:\trunk\Websites\fire-emblem.fun\db\feh-skills.sqlite3";
+                        ExtractedText = "";
+                        foreach (var imageFilePath in imageFilePaths)
+                        {
+                            WriteLog($"処理中..{imageFilePath}");
+                            if (SkillInfoExtractor.ExaminesIsSkillInfoImage(imageFilePath))
+                            {
+                                WriteLog("スキップ");
+                                continue;
+                            }
+                            var skillInfos = SkillInfoExtractor.ExtractSKillInfos(imageFilePath);
+                            foreach (var skillInfo in skillInfos)
+                            {
+                                ExtractedText += skillInfo.name + Environment.NewLine;
+                                WriteLog($"detected {skillInfo.name}");
+                            }
+                            SkillInfoExtractor.AddSkillRowsToSqlite3Db(skillInfos, dbPath);
+                            WriteLog("登録完了");
+                        }
+
+                        WriteLog("全ての画像のスキル登録処理が完了しました");
+                    }
+                    catch (Exception exception)
+                    {
+                        WriteError($"スキル登録処理でエラーが発生しました: {exception.Message}");
+                    }
+                });
             });
 
             StartCaptureImagesCommand = new AsyncRelayCommand(async p =>
@@ -133,8 +187,7 @@ namespace FehDialogExtractor
                 {
                     await webView.Dispatcher.InvokeAsync(async () =>
                     {
-                        MessageDialog dialog = new($"{exception.Message}\n{exception.StackTrace}");
-                        await dialog.ShowAsync();
+                        WriteError($"{exception.Message}\n{exception.StackTrace}");
                     }).Task.Unwrap();
                 }
                 finally
@@ -191,6 +244,42 @@ namespace FehDialogExtractor
                 }
 
                 ExtractedText = await ExtractTextFromImage();
+            });
+
+            ExtractTextFromFolderImagesCommand = new AsyncRelayCommand(async p =>
+            {
+                var imageFolderPath = SelectFolder("テキスト抽出したい画像が保存されているフォルダを選択してください");
+                if (string.IsNullOrEmpty(imageFolderPath))
+                    return;
+
+                _ = Task.Run(() =>
+                {
+                    try
+                    {
+                        var ocr = new Ocr();
+                        if (!ocr.IsAvailable)
+                            throw new InvalidOperationException("SnippingToolOcr is not available. Snipping Tool may not be installed.");
+
+                        var imageFilePaths = Directory.EnumerateFiles(imageFolderPath, "*.png");
+                        foreach (var imageFilePath in imageFilePaths)
+                        {
+                            WriteLog($"処理中..{imageFilePath}");
+                            var lines = ocr.ConvertToText(imageFilePath);
+                            StringBuilder sb = new StringBuilder();
+                            foreach (var line in lines)
+                            {
+                                sb.AppendLine(line.Text);
+                            }
+                            ExtractedText += sb.ToString() + Environment.NewLine + "====================" + Environment.NewLine;
+                        }
+
+                        WriteLog("全ての画像のテキスト抽出処理が完了しました");
+                    }
+                    catch (Exception exception)
+                    {
+                        WriteError($"テキスト抽出処理でエラーが発生しました: {exception.Message}");
+                    }
+                });
             });
 
             SaveCommand = new RelayCommand(p =>
@@ -268,12 +357,17 @@ namespace FehDialogExtractor
 
 
 
-            var result = RemoveUnneccesaryLineBreaks((text), 
-                ["、", "かつ", "で", "の", "が", "を", "。", "は", "や", "に", "と", "か"]);
-            result = result.Replace(Environment.NewLine+"(", "(");
+            var result = RemoveUnneccesaryLineBreaks((text),
+                ExtractedMessage.ContinuousLineEndStrings.Keys);
+            result = result.Replace(Environment.NewLine + "(", "(");
             return result
                 .Replace("·", "・");
         }
+
+
+
+
+
 
         private async Task CaptureImagesPeriodicallyAsync(WebView2 webView)
         {
@@ -316,7 +410,7 @@ namespace FehDialogExtractor
                 if (!IsCapturing)
                     break;
 
-                await Task.Delay(TimeSpan.FromSeconds(1));
+                await Task.Delay(TimeSpan.FromMilliseconds(500));
             }
 
             if (previousFrame != null && previousFrameHadHighCorrelation)
@@ -515,5 +609,51 @@ namespace FehDialogExtractor
         {
             File.WriteAllText(path, ExtractedText ?? string.Empty);
         }
+
+        public void WriteLog(string message)
+        {
+            AppendLog(message, false);
+        }
+
+        public void WriteError(string message)
+        {
+            AppendLog(message, true);
+        }
+
+        private void AppendLog(string message, bool isError)
+        {
+            var text = message ?? string.Empty;
+            void addAction() => _logs.Add(new LogItem(text, isError));
+
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher == null || dispatcher.CheckAccess())
+            {
+                addAction();
+                return;
+            }
+
+            dispatcher.Invoke(addAction);
+        }
+
+        private string? SelectFolder(string description)
+        {
+            using (var dialog = new CommonOpenFileDialog())
+            {
+                // フォルダ選択モードを有効化
+                dialog.IsFolderPicker = true;
+                dialog.Title = "フォルダを選択してください";
+
+                // ダイアログを表示し、結果がOKならパスを取得
+                if (dialog.ShowDialog() == CommonFileDialogResult.Ok)
+                {
+                    string selectedPath = dialog.FileName;
+                    return selectedPath;
+                }
+                return null;
+            }
+        }
+
+        public sealed record LogItem(string Message, bool IsError);
     }
 }
+

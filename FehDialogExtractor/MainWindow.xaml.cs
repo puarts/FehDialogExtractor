@@ -2,6 +2,8 @@
 using Microsoft.Web.WebView2.Wpf;
 using Microsoft.Win32;
 using System;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using System.IO;
 using System.Reflection;
 using System.Text.Json;
@@ -9,17 +11,16 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Media.Imaging;
-using System.ComponentModel;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace FehDialogExtractor
 {
     public partial class MainWindow : Window
     {
         private string _currentImagePath;
-        private Image? _previewImage;
-        private TextBox? _extractedTextBox;
+        private System.Windows.Controls.Image? _previewImage;
+        private System.Windows.Controls.TextBox? _extractedTextBox;
         private WebView2? _webViewControl;
         private MainViewModel _viewModel;
         private double _imageScale = 1.0;
@@ -41,8 +42,8 @@ namespace FehDialogExtractor
             _viewModel.PropertyChanged += ViewModel_PropertyChanged;
 
             // Resolve controls by name instead of relying on generated fields
-            _previewImage = FindName("PreviewImage") as Image;
-            _extractedTextBox = FindName("ExtractedTextBox") as TextBox;
+            _previewImage = FindName("PreviewImage") as System.Windows.Controls.Image;
+            _extractedTextBox = FindName("ExtractedTextBox") as System.Windows.Controls.TextBox;
             _webViewControl = FindName("webView") as WebView2;
 
             // Wire up title bar and window buttons (avoid XAML event references)
@@ -72,6 +73,7 @@ namespace FehDialogExtractor
                 _previewImage.LayoutTransform = new ScaleTransform(_imageScale, _imageScale);
             }
 
+            ((INotifyCollectionChanged)_viewModel.Logs).CollectionChanged += Logs_CollectionChanged;
             Loaded += MainWindow_Loaded;
         }
 
@@ -86,7 +88,7 @@ namespace FehDialogExtractor
                 _imageScale = Math.Max(MinImageScale, Math.Min(MaxImageScale, _imageScale));
 
                 if (_previewImage == null)
-                    _previewImage = FindName("PreviewImage") as Image;
+                    _previewImage = FindName("PreviewImage") as System.Windows.Controls.Image;
 
                 if (_previewImage != null)
                 {
@@ -120,7 +122,7 @@ namespace FehDialogExtractor
         {
             _imageScale = 1.0;
             if (_previewImage == null)
-                _previewImage = FindName("PreviewImage") as Image;
+                _previewImage = FindName("PreviewImage") as System.Windows.Controls.Image;
             if (_previewImage != null)
             {
                 _previewImage.RenderTransformOrigin = new Point(0.5, 0.5);
@@ -132,6 +134,15 @@ namespace FehDialogExtractor
         {
             //_viewModel.UrlText = "https://www.youtube.com/watch?v=M4tG0AuhgRM";
             await _viewModel.NavigateToUrlAsync(webView, _viewModel.UrlText);
+        }
+
+        private void Logs_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (LogView.Items.Count > 0)
+                    LogView.ScrollIntoView(LogView.Items[LogView.Items.Count - 1]);
+            }));
         }
 
         // (theme switching removed)

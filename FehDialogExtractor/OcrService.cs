@@ -32,21 +32,41 @@ namespace FehDialogExtractor
         public string? TessDataPath { get; set; }
         public string? AzureVisionEndPoint { get; set; }
         public string? AzureVisionApiKey { get; set; }
+        public bool IsPreprocessImageEnabled { get; set; } = false;
     }
 
     public partial class OcrService
     {
+        private const byte OcrNoiseBrightnessThreshold = 48;
+
         // Top-level dispatch (path-based)
         public string ExtractTextFromImage(string imagePath, OcrMethod method, OcrSettings setting)
         {
-            return method switch
+            if (string.IsNullOrEmpty(imagePath)) throw new ArgumentNullException(nameof(imagePath));
+            if (!File.Exists(imagePath)) throw new FileNotFoundException("Image not found", imagePath);
+
+            var preprocessedImagePath = setting.IsPreprocessImageEnabled ? CreatePreprocessedImageForOcr(imagePath) : imagePath;
+            try
             {
-                OcrMethod.Tesseract => ExtractTextFromImageTesseract(imagePath, setting.TessDataPath),
-                OcrMethod.WinRT => ExtractTextFromImageWinRT(imagePath),
-                OcrMethod.AzureVision => ExtractTextFromImageAzureVision(imagePath, setting.AzureVisionEndPoint ?? throw new ArgumentNullException(nameof(setting.AzureVisionEndPoint)), setting.AzureVisionApiKey ?? throw new ArgumentNullException(nameof(setting.AzureVisionApiKey))).GetAwaiter().GetResult(),
-                OcrMethod.SnippingToolOcr => ExtractTextFromImageSnippingToolOcr(imagePath),
-                _ => throw new ArgumentOutOfRangeException(nameof(method), "Unsupported OCR method")
-            };
+                return method switch
+                {
+                    OcrMethod.Tesseract => ExtractTextFromImageTesseract(preprocessedImagePath, setting.TessDataPath),
+                    OcrMethod.WinRT => ExtractTextFromImageWinRT(preprocessedImagePath),
+                    OcrMethod.AzureVision => ExtractTextFromImageAzureVision(preprocessedImagePath, setting.AzureVisionEndPoint ?? throw new ArgumentNullException(nameof(setting.AzureVisionEndPoint)), setting.AzureVisionApiKey ?? throw new ArgumentNullException(nameof(setting.AzureVisionApiKey))).GetAwaiter().GetResult(),
+                    OcrMethod.SnippingToolOcr => ExtractTextFromImageSnippingToolOcr(preprocessedImagePath),
+                    _ => throw new ArgumentOutOfRangeException(nameof(method), "Unsupported OCR method")
+                };
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(preprocessedImagePath)) File.Delete(preprocessedImagePath);
+                }
+                catch
+                {
+                }
+            }
         }
 
         // Top-level dispatch (stream-based)
@@ -338,6 +358,54 @@ namespace FehDialogExtractor
             {
                 try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
             }
+        }
+
+        public string CreatePreprocessedImageForOcr(string imagePath)
+        {
+            var tempPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.png");
+            CreatePreprocessedImageForOcr(imagePath, tempPath, OcrNoiseBrightnessThreshold);
+            return tempPath;
+        }
+
+        public void CreatePreprocessedImageForOcr(string imagePath, string tempPath, int ocrNoiseBrightnessThreshold)
+        {
+            using var fs = File.OpenRead(imagePath);
+            using var input = fs.AsRandomAccessStream();
+            var decoder = BitmapDecoder.CreateAsync(input).AsTask().GetAwaiter().GetResult();
+            var pixelData = decoder.GetPixelDataAsync(
+                BitmapPixelFormat.Bgra8,
+                BitmapAlphaMode.Premultiplied,
+                new BitmapTransform(),
+                ExifOrientationMode.IgnoreExifOrientation,
+                ColorManagementMode.DoNotColorManage).AsTask().GetAwaiter().GetResult();
+
+            var pixels = pixelData.DetachPixelData();
+            for (var i = 0; i <= pixels.Length - 4; i += 4)
+            {
+                var brightness = (pixels[i] + pixels[i + 1] + pixels[i + 2]) / 3;
+                if (brightness < ocrNoiseBrightnessThreshold)
+                {
+                    pixels[i] = 0;
+                    pixels[i + 1] = 0;
+                    pixels[i + 2] = 0;
+                }
+            }
+
+            using var output = new InMemoryRandomAccessStream();
+            var encoder = BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, output).AsTask().GetAwaiter().GetResult();
+            encoder.SetPixelData(
+                BitmapPixelFormat.Bgra8,
+                BitmapAlphaMode.Premultiplied,
+                decoder.PixelWidth,
+                decoder.PixelHeight,
+                decoder.DpiX,
+                decoder.DpiY,
+                pixels);
+            encoder.FlushAsync().AsTask().GetAwaiter().GetResult();
+
+            output.Seek(0);
+            using var outStream = File.Create(tempPath);
+            output.AsStreamForRead().CopyTo(outStream);
         }
 
         // 解像度を scale 倍にして Gray8 の SoftwareBitmap を返す（同期呼び出し）。

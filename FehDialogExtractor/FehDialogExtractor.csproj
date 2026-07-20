@@ -12,6 +12,8 @@
   <ItemGroup>
     <PackageReference Include="Tesseract" Version="4.1.1" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.1404.49" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.0" />
+    <PackageReference Include="WindowsAPICodePack-Shell" Version="1.1.1" />
   </ItemGroup>
 
   <ItemGroup>
