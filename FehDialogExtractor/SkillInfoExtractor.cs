@@ -19,17 +19,22 @@ public static class SkillInfoExtractor
     public static bool ExaminesIsSkillInfoImage(string imagePath)
     {
         var ocr = new Ocr();
+        var lines = ocr.ConvertToText(imagePath);
+        if (lines.Length < 3)
+        {
+            return false;
+        }
+
         for (int i = 0; i < 3; ++i)
         {
-            var lines = ocr.ConvertToText(imagePath);
             var line = lines[i];
-            if (line is null || !line.Text.StartsWith("習得可能スキル"))
+            if (line.Text.StartsWith("習得可能スキル"))
             {
-                return false;
+                return true;
             }
         }
 
-        return true;
+        return false;
     }
 
     public static IList<SkillInfo> ExtractSKillInfos(string imagePath)
@@ -185,7 +190,11 @@ public static class SkillInfoExtractor
 
     private static readonly HashSet<string> s_PassivePrefix = new HashSet<string>
     {
-        "C", "※", "◎", "ご"
+        "C", "※", "◎", "ご", "F"
+    };
+    private static string[] s_SpecialPrefix =
+    {
+        "多", "ご", "巴", "&", "ら"
     };
 
     public static List<SkillInfo> ExtractSkillInfos(List<ExtractedMessage> messages)
@@ -202,6 +211,11 @@ public static class SkillInfoExtractor
             int descriptionCharCountThreshold = 15; // 説明の文字数の閾値を設定
 
             var isOneLine = message.Lines.Count == 1;
+            if (text.StartsWith("紋章士効果"))
+            {
+                break;
+            }
+
             if (text.StartsWith("威力:"))
             {
                 var parts = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -258,11 +272,17 @@ public static class SkillInfoExtractor
                 (
                 text.StartsWith("@") ||
                 text.StartsWith("33") ||
+                text.StartsWith("3") ||
                 text.StartsWith("G")
                 ))
             {
                 // 奥義カウント
                 var specialCountText = text.Replace("@", "").Replace("33", "").Replace("G", "").Trim();
+                if (specialCountText.Length == 2 && specialCountText.StartsWith("3"))
+                {
+                    specialCountText = specialCountText.Substring(1);
+                }
+
                 if (int.TryParse(specialCountText, out var specialCount))
                 {
                     skillInfo = skillInfo with
@@ -309,7 +329,7 @@ public static class SkillInfoExtractor
                 };
                 continue;
             }
-            else if (text.StartsWith("C"))
+            else if (text.StartsWith("C") || text.StartsWith("c"))
             {
                 skillInfo = skillInfo with
                 {
@@ -318,7 +338,7 @@ public static class SkillInfoExtractor
                 };
                 continue;
             }
-            else if (s_PassivePrefix.Any(x => text.StartsWith(x + "C")))
+            else if (s_PassivePrefix.Any(x => text.StartsWith(x + "C") || text.StartsWith(x + "c")))
             {
                 skillInfo = skillInfo with
                 {
@@ -354,18 +374,16 @@ public static class SkillInfoExtractor
             {
                 if (text.Length > descriptionCharCountThreshold)
                 {
-                    string[] specialPrefix =
-                    {
-                        "多", "ご", "巴", "&"
-                    };
-                    if (specialPrefix.Any(x => skillInfo.name.StartsWith(x)))
+
+                    if (s_SpecialPrefix.Any(x => skillInfo.name.StartsWith(x)))
                     {
                         // 奥義アイコンが「多」や「ご」と認識されるケースがあるので、
                         // スキル名の先頭の「多」や「ご」を削除する
                         // 本当に「多」や「ご」から始まるスキル名は存在しないので、今のところ問題ない
                         skillInfo = skillInfo with
                         {
-                            name = skillInfo.name.Substring(1).Trim()
+                            name = skillInfo.name.Substring(1).Trim(),
+                            type = "奥義"
                         };
                     }
 

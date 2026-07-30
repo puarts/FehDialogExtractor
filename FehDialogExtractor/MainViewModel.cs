@@ -141,7 +141,7 @@ namespace FehDialogExtractor
                         foreach (var imageFilePath in imageFilePaths)
                         {
                             WriteLog($"処理中..{imageFilePath}");
-                            if (SkillInfoExtractor.ExaminesIsSkillInfoImage(imageFilePath))
+                            if (!SkillInfoExtractor.ExaminesIsSkillInfoImage(imageFilePath))
                             {
                                 WriteLog("スキップ");
                                 continue;

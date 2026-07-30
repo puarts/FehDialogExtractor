@@ -39,39 +39,40 @@ public record ExtractedMessage
             new("·", "・")
     ];
     public static Dictionary<string, string> ContinuousLineEndStrings { get; } = new Dictionary<string, string>
-        {
-            {"、", "、"},
-            {"かつ", "、"},
-            {"で", ""},
-            {"の", ""},
-            {"が", "、"},
-            {"を", "、"},
-            {"。", "、"},
-            {"は", "、"},
-            {"や", "、"},
-            {"に", "、"},
-            {"と", "、"},
-            {"か", "、"},
-            {"うち", "、"},
-            {"場合", "、"},
-            {"による", ""},
-            {"されている", ""},
-            {"にいる", ""},
-        };
+    {
+        {"、", "、"},
+        {"かつ", "、"},
+        {"で", ""},
+        {"の", ""},
+        {"が", "、"},
+        {"を", "、"},
+        {"。", "、"},
+        {"は", "、"},
+        {"や", "、"},
+        {"に", "、"},
+        {"と", "、"},
+        {"か", "、"},
+        {"うち", "、"},
+        {"場合", "、"},
+        {"による", ""},
+        {"されている", ""},
+        {"にいる", ""},
+    };
 
     public static Dictionary<string, bool> ContinuousLineTopStrings { get; } = new Dictionary<string, bool>
-        {
-            {"(", false},
-            {"だけ", false},
-            {"味方:", true},
-            {"条件B:", true },
-            {"条件C:", true },
-        };
+    {
+        {"(", false},
+        {"だけ", false},
+        {"味方:", true},
+        {"条件B:", true },
+        {"条件C:", true },
+        {"同系統効果複数時", true },
+    };
     public static HashSet<string> DiscontinuousLineTopStrings { get; } = new HashSet<string>
-        {
-            "(このスキルによる",
-            "(以下の効果は"
-        };
+    {
+        "(このスキルによる",
+        "(以下の効果は"
+    };
 
     private float CalcAverateX1()
     {

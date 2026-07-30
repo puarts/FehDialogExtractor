@@ -10,6 +10,9 @@
     Title="テキスト抽出君"
     Width="900"
     Height="600"
+    AllowDrop="True"
+    PreviewDragOver="PreviewImage_PreviewDragOver"
+    PreviewDrop="PreviewImage_PreviewDrop"
     d:DataContext="{d:DesignInstance Type=local:MainViewModel}"
     mc:Ignorable="d">
 

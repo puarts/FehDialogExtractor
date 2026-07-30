@@ -205,7 +205,7 @@ namespace FehDialogExtractor
             e.Effects = DragDropEffects.None;
         }
 
-        private void PreviewImage_PreviewDrop(object sender, DragEventArgs e)
+        private async void PreviewImage_PreviewDrop(object sender, DragEventArgs e)
         {
             try
             {
@@ -221,6 +221,13 @@ namespace FehDialogExtractor
                         {
                             _viewModel.LoadImage(path);
                             _currentImagePath = path;
+
+                            _viewModel.WriteLog($"OCR開始: {System.IO.Path.GetFileName(path)}");
+                            var ocrService = new OcrService();
+                            var extractedText = await Task.Run(() => ocrService.ExtractTextFromImageSnippingToolOcr(path));
+                            _viewModel.ExtractedText = extractedText ?? string.Empty;
+                            _viewModel.WriteLog($"OCR完了: {System.IO.Path.GetFileName(path)}");
+
                             e.Handled = true;
                             return;
                         }

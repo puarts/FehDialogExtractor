@@ -7,3 +7,5 @@ Outputs
 bin
 obj
 azurevision.json
+packages
+TestResults
