@@ -23,6 +23,7 @@ namespace FehDialogExtractor
         public ICommand NavigateCommand { get; }
         public ICommand CaptureCommand { get; }
         public ICommand StartCaptureImagesCommand { get; }
+        public ICommand ForceCaptureImageCommand { get; }
         public ICommand OpenImageCommand { get; }
         public ICommand ExtractCommand { get; }
         public ICommand SaveCommand { get; }
@@ -54,6 +55,9 @@ namespace FehDialogExtractor
         private double? _mainWindowWidth;
         private double? _mainWindowHeight;
         private bool? _isMainWindowMaximized;
+        private int _selectedOcrSettingTabIndex;
+        private string? _activeCaptureDirectory;
+        private readonly SemaphoreSlim _captureFrameLock = new(1, 1);
         private bool _isLoadingUserSettings;
         private readonly string _userSettingsFilePath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -159,6 +163,12 @@ namespace FehDialogExtractor
         {
             get => _isMainWindowMaximized;
             set => _ = SetProperty(ref _isMainWindowMaximized, value);
+        }
+
+        public int SelectedOcrSettingTabIndex
+        {
+            get => _selectedOcrSettingTabIndex;
+            set => _ = SetProperty(ref _selectedOcrSettingTabIndex, Math.Max(0, value));
         }
 
         private string _urlText = "https://www.youtube.com/@NintendoMobile/videos";
@@ -311,8 +321,27 @@ namespace FehDialogExtractor
                 }
                 finally
                 {
+                    _activeCaptureDirectory = null;
                     IsCapturing = false;
                 }
+            });
+
+            ForceCaptureImageCommand = new AsyncRelayCommand(async p =>
+            {
+                var webView = p as WebView2 ?? throw new ArgumentException("WebView2 is required.", nameof(p));
+                if (webView.CoreWebView2 == null)
+                    await webView.EnsureCoreWebView2Async();
+
+                var captureDirectory = _activeCaptureDirectory;
+                if (string.IsNullOrWhiteSpace(captureDirectory))
+                {
+                    WriteError("定期キャプチャ中のみ強制キャプチャできます。");
+                    return;
+                }
+
+                var currentFrame = await CaptureFrameAsync(webView);
+                SaveCapturedFrame(captureDirectory, currentFrame);
+                WriteLog($"強制キャプチャ保存: {Path.GetFileName(captureDirectory)}");
             });
 
             CaptureCommand = new AsyncRelayCommand(async p =>
@@ -555,15 +584,8 @@ namespace FehDialogExtractor
 
         private async Task CaptureImagesPeriodicallyAsync(WebView2 webView)
         {
-            var captureStartedAt = DateTime.Now;
-            var hasCustomOutputDirectory = !string.IsNullOrWhiteSpace(CaptureOutputDirectory);
-            var baseCaptureDirectory = hasCustomOutputDirectory
-                ? CaptureOutputDirectory.Trim()
-                : AppDomain.CurrentDomain.BaseDirectory;
-            var captureDirectory = hasCustomOutputDirectory
-                ? baseCaptureDirectory
-                : Path.Combine(baseCaptureDirectory, $"Capture-{captureStartedAt:yyyyMMdd-HHmmss}");
-            Directory.CreateDirectory(captureDirectory);
+            var captureDirectory = ResolveCaptureDirectory();
+            _activeCaptureDirectory = captureDirectory;
             var captureInterval = TimeSpan.FromMilliseconds(Math.Max(1, CaptureIntervalMilliseconds));
 
             CapturedFrame? previousFrame = null;
@@ -614,15 +636,23 @@ namespace FehDialogExtractor
 
         private async Task<CapturedFrame> CaptureFrameAsync(WebView2 webView)
         {
-            using var stream = new MemoryStream();
-            await webView.CoreWebView2.CapturePreviewAsync(
-                Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png,
-                stream);
+            await _captureFrameLock.WaitAsync();
+            try
+            {
+                using var stream = new MemoryStream();
+                await webView.CoreWebView2.CapturePreviewAsync(
+                    Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png,
+                    stream);
 
-            var imageBytes = stream.ToArray();
-            var comparisonPixels = CreateComparisonPixels(imageBytes);
-            var capturedAt = DateTime.Now;
-            return new CapturedFrame(imageBytes, comparisonPixels, capturedAt);
+                var imageBytes = stream.ToArray();
+                var comparisonPixels = CreateComparisonPixels(imageBytes);
+                var capturedAt = DateTime.Now;
+                return new CapturedFrame(imageBytes, comparisonPixels, capturedAt);
+            }
+            finally
+            {
+                _captureFrameLock.Release();
+            }
         }
 
         private static byte[] CreateComparisonPixels(byte[] imageBytes)
@@ -694,9 +724,30 @@ namespace FehDialogExtractor
             return numerator / denominator;
         }
 
+        private string ResolveCaptureDirectory()
+        {
+            var hasCustomOutputDirectory = !string.IsNullOrWhiteSpace(CaptureOutputDirectory);
+            var baseCaptureDirectory = hasCustomOutputDirectory
+                ? CaptureOutputDirectory.Trim()
+                : AppDomain.CurrentDomain.BaseDirectory;
+            var captureDirectory = hasCustomOutputDirectory
+                ? baseCaptureDirectory
+                : Path.Combine(baseCaptureDirectory, $"Capture-{DateTime.Now:yyyyMMdd-HHmmss}");
+            Directory.CreateDirectory(captureDirectory);
+            return captureDirectory;
+        }
+
         private static void SaveCapturedFrame(string captureDirectory, CapturedFrame frame)
         {
-            var filePath = Path.Combine(captureDirectory, $"capture-{FormatCapturedAt(frame.CapturedAt)}.png");
+            var fileNameBase = $"capture-{FormatCapturedAt(frame.CapturedAt)}";
+            var filePath = Path.Combine(captureDirectory, fileNameBase + ".png");
+            var suffix = 1;
+            while (File.Exists(filePath))
+            {
+                filePath = Path.Combine(captureDirectory, $"{fileNameBase}-{suffix:00}.png");
+                suffix++;
+            }
+
             File.WriteAllBytes(filePath, frame.ImageBytes);
         }
 
@@ -720,6 +771,7 @@ namespace FehDialogExtractor
             public double? MainWindowWidth { get; set; }
             public double? MainWindowHeight { get; set; }
             public bool? IsMainWindowMaximized { get; set; }
+            public int? SelectedOcrSettingTabIndex { get; set; }
         }
 
         private void LoadUserSettings()
@@ -754,6 +806,9 @@ namespace FehDialogExtractor
                 MainWindowWidth = settings.MainWindowWidth;
                 MainWindowHeight = settings.MainWindowHeight;
                 IsMainWindowMaximized = settings.IsMainWindowMaximized;
+                SelectedOcrSettingTabIndex = settings.SelectedOcrSettingTabIndex.HasValue
+                    ? Math.Max(0, settings.SelectedOcrSettingTabIndex.Value)
+                    : 0;
             }
             catch (Exception exception)
             {
@@ -791,6 +846,7 @@ namespace FehDialogExtractor
                     MainWindowWidth = MainWindowWidth,
                     MainWindowHeight = MainWindowHeight,
                     IsMainWindowMaximized = IsMainWindowMaximized,
+                    SelectedOcrSettingTabIndex = SelectedOcrSettingTabIndex,
                 };
                 var json = JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true });
                 File.WriteAllText(_userSettingsFilePath, json);
