@@ -332,12 +332,9 @@ namespace FehDialogExtractor
                 if (webView.CoreWebView2 == null)
                     await webView.EnsureCoreWebView2Async();
 
-                var captureDirectory = _activeCaptureDirectory;
-                if (string.IsNullOrWhiteSpace(captureDirectory))
-                {
-                    WriteError("定期キャプチャ中のみ強制キャプチャできます。");
-                    return;
-                }
+                var captureDirectory = !string.IsNullOrWhiteSpace(_activeCaptureDirectory)
+                    ? _activeCaptureDirectory
+                    : ResolveCaptureDirectory();
 
                 var currentFrame = await CaptureFrameAsync(webView);
                 SaveCapturedFrame(captureDirectory, currentFrame);

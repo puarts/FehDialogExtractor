@@ -20,15 +20,16 @@ namespace FehDialogExtractor
     {
         private string _currentImagePath;
         private System.Windows.Controls.Image? _previewImage;
-        private System.Windows.Controls.TextBox? _extractedTextBox;
         private WebView2? _webViewControl;
         private TabControl? _ocrSettingRoot;
         private Border? _webViewHostOcr;
         private Border? _webViewHostCapture;
         private MainViewModel _viewModel;
         private double _imageScale = 1.0;
+        private double _lastExpandedLogHeight = 100;
         private const double MinImageScale = 0.1;
         private const double MaxImageScale = 5.0;
+        private const double CollapsedLogHeight = 32;
 
         public MainWindow()
         {
@@ -47,7 +48,6 @@ namespace FehDialogExtractor
 
             // Resolve controls by name instead of relying on generated fields
             _previewImage = FindName("PreviewImage") as System.Windows.Controls.Image;
-            _extractedTextBox = FindName("ExtractedTextBox") as System.Windows.Controls.TextBox;
             _webViewControl = FindName("webView") as WebView2;
             _ocrSettingRoot = FindName("OcrSettingRoot") as TabControl;
             _webViewHostOcr = FindName("WebViewHostOcr") as Border;
@@ -142,6 +142,41 @@ namespace FehDialogExtractor
             }
 
             _viewModel.IsMainWindowMaximized = WindowState == WindowState.Maximized;
+        }
+
+        private void LogExpander_Collapsed(object sender, RoutedEventArgs e)
+        {
+            var currentHeight = RootLayout.RowDefinitions[2].ActualHeight;
+            if (currentHeight > CollapsedLogHeight)
+            {
+                _lastExpandedLogHeight = currentHeight;
+            }
+
+            ResizeLogAreaAndWindow(CollapsedLogHeight);
+        }
+
+        private void LogExpander_Expanded(object sender, RoutedEventArgs e)
+        {
+            ResizeLogAreaAndWindow(Math.Max(100, _lastExpandedLogHeight));
+        }
+
+        private void ResizeLogAreaAndWindow(double targetLogHeight)
+        {
+            if (RootLayout.RowDefinitions.Count < 3)
+                return;
+
+            var logRow = RootLayout.RowDefinitions[2];
+            var oldHeight = logRow.ActualHeight;
+            logRow.Height = new GridLength(targetLogHeight);
+
+            if (WindowState == WindowState.Normal)
+            {
+                var delta = targetLogHeight - oldHeight;
+                if (Math.Abs(delta) > 0.5)
+                {
+                    Height = Math.Max(MinHeight, Height + delta);
+                }
+            }
         }
 
         private void PreviewImage_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
