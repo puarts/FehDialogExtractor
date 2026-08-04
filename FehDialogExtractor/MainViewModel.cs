@@ -8,6 +8,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -29,8 +30,10 @@ namespace FehDialogExtractor
         public ICommand ExtractTextFromFolderImagesCommand { get; }
         public ICommand BrowseHtmlToDatabasePathCommand { get; }
         public ICommand RunHtmlToDatabaseCommand { get; }
+        public ICommand BrowseCaptureOutputDirectoryCommand { get; }
 
-        private const double CaptureCorrelationThreshold = 0.925;
+        private const double DefaultCaptureCorrelationThreshold = 0.925;
+        private const int DefaultCaptureTargetSampleCount = 4096;
         private const int CaptureComparisonWidth = 160;
         private const int CaptureComparisonHeight = 90;
 
@@ -41,6 +44,21 @@ namespace FehDialogExtractor
         private readonly ObservableCollection<LogItem> _logs = new();
         private string _htmlToDatabaseTopicUrl = "https://shadows.nintendo.com/ja-JP/topics/231/";
         private string _htmlToDatabasePath = @"F:\trunk\Websites\fire-emblem.fun\db\fe-shadows.sqlite3";
+        private string _captureOutputDirectory = string.Empty;
+        private int _captureIntervalMilliseconds = 500;
+        private bool _isCaptureCorrelationEnabled = true;
+        private double _captureCorrelationThreshold = DefaultCaptureCorrelationThreshold;
+        private int _captureTargetSampleCount = DefaultCaptureTargetSampleCount;
+        private double? _mainWindowLeft;
+        private double? _mainWindowTop;
+        private double? _mainWindowWidth;
+        private double? _mainWindowHeight;
+        private bool? _isMainWindowMaximized;
+        private bool _isLoadingUserSettings;
+        private readonly string _userSettingsFilePath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "FehDialogExtractor",
+            "user-settings.json");
 
         public ReadOnlyObservableCollection<LogItem> Logs { get; }
 
@@ -81,6 +99,66 @@ namespace FehDialogExtractor
                     CommandManager.InvalidateRequerySuggested();
                 }
             }
+        }
+
+        public string CaptureOutputDirectory
+        {
+            get => _captureOutputDirectory;
+            set => _ = SetProperty(ref _captureOutputDirectory, value);
+        }
+
+        public int CaptureIntervalMilliseconds
+        {
+            get => _captureIntervalMilliseconds;
+            set => _ = SetProperty(ref _captureIntervalMilliseconds, Math.Max(1, value));
+        }
+
+        public bool IsCaptureCorrelationEnabled
+        {
+            get => _isCaptureCorrelationEnabled;
+            set => _ = SetProperty(ref _isCaptureCorrelationEnabled, value);
+        }
+
+        public double CaptureCorrelationThreshold
+        {
+            get => _captureCorrelationThreshold;
+            set => _ = SetProperty(ref _captureCorrelationThreshold, Math.Clamp(value, 0.0, 1.0));
+        }
+
+        public int CaptureTargetSampleCount
+        {
+            get => _captureTargetSampleCount;
+            set => _ = SetProperty(ref _captureTargetSampleCount, Math.Max(1, value));
+        }
+
+        public double? MainWindowLeft
+        {
+            get => _mainWindowLeft;
+            set => _ = SetProperty(ref _mainWindowLeft, value);
+        }
+
+        public double? MainWindowTop
+        {
+            get => _mainWindowTop;
+            set => _ = SetProperty(ref _mainWindowTop, value);
+        }
+
+        public double? MainWindowWidth
+        {
+            get => _mainWindowWidth;
+            set => _ = SetProperty(ref _mainWindowWidth, value);
+        }
+
+        public double? MainWindowHeight
+        {
+            get => _mainWindowHeight;
+            set => _ = SetProperty(ref _mainWindowHeight, value);
+        }
+
+        public bool? IsMainWindowMaximized
+        {
+            get => _isMainWindowMaximized;
+            set => _ = SetProperty(ref _isMainWindowMaximized, value);
         }
 
         private string _urlText = "https://www.youtube.com/@NintendoMobile/videos";
@@ -152,6 +230,7 @@ namespace FehDialogExtractor
         public MainViewModel()
         {
             Logs = new ReadOnlyObservableCollection<LogItem>(_logs);
+            LoadUserSettings();
 
             NavigateCommand = new AsyncRelayCommand(async p =>
             {
@@ -345,6 +424,15 @@ namespace FehDialogExtractor
                 }
             });
 
+            BrowseCaptureOutputDirectoryCommand = new RelayCommand(p =>
+            {
+                var selectedPath = SelectFolder("キャプチャ画像の保存先フォルダを選択してください");
+                if (!string.IsNullOrEmpty(selectedPath))
+                {
+                    CaptureOutputDirectory = selectedPath;
+                }
+            });
+
             RunHtmlToDatabaseCommand = new AsyncRelayCommand(async p =>
             {
                 var topicUrl = HtmlToDatabaseTopicUrl?.Trim() ?? string.Empty;
@@ -468,19 +556,28 @@ namespace FehDialogExtractor
         private async Task CaptureImagesPeriodicallyAsync(WebView2 webView)
         {
             var captureStartedAt = DateTime.Now;
-            var captureDirectory = Path.Combine(
-                AppDomain.CurrentDomain.BaseDirectory,
-                $"Capture-{captureStartedAt:yyyyMMdd-HHmmss}");
+            var hasCustomOutputDirectory = !string.IsNullOrWhiteSpace(CaptureOutputDirectory);
+            var baseCaptureDirectory = hasCustomOutputDirectory
+                ? CaptureOutputDirectory.Trim()
+                : AppDomain.CurrentDomain.BaseDirectory;
+            var captureDirectory = hasCustomOutputDirectory
+                ? baseCaptureDirectory
+                : Path.Combine(baseCaptureDirectory, $"Capture-{captureStartedAt:yyyyMMdd-HHmmss}");
             Directory.CreateDirectory(captureDirectory);
+            var captureInterval = TimeSpan.FromMilliseconds(Math.Max(1, CaptureIntervalMilliseconds));
 
             CapturedFrame? previousFrame = null;
             var previousFrameHadHighCorrelation = false;
 
             while (IsCapturing)
             {
-                var currentFrame = await CaptureFrameAsync(webView, captureStartedAt);
+                var currentFrame = await CaptureFrameAsync(webView);
 
-                if (previousFrame == null)
+                if (!IsCaptureCorrelationEnabled)
+                {
+                    SaveCapturedFrame(captureDirectory, currentFrame);
+                }
+                else if (previousFrame == null)
                 {
                     previousFrame = currentFrame;
                 }
@@ -506,16 +603,16 @@ namespace FehDialogExtractor
                 if (!IsCapturing)
                     break;
 
-                await Task.Delay(TimeSpan.FromMilliseconds(500));
+                await Task.Delay(captureInterval);
             }
 
-            if (previousFrame != null && previousFrameHadHighCorrelation)
+            if (IsCaptureCorrelationEnabled && previousFrame != null && previousFrameHadHighCorrelation)
             {
                 SaveCapturedFrame(captureDirectory, previousFrame);
             }
         }
 
-        private async Task<CapturedFrame> CaptureFrameAsync(WebView2 webView, DateTime captureStartedAt)
+        private async Task<CapturedFrame> CaptureFrameAsync(WebView2 webView)
         {
             using var stream = new MemoryStream();
             await webView.CoreWebView2.CapturePreviewAsync(
@@ -524,8 +621,8 @@ namespace FehDialogExtractor
 
             var imageBytes = stream.ToArray();
             var comparisonPixels = CreateComparisonPixels(imageBytes);
-            var elapsed = DateTime.Now - captureStartedAt;
-            return new CapturedFrame(imageBytes, comparisonPixels, elapsed);
+            var capturedAt = DateTime.Now;
+            return new CapturedFrame(imageBytes, comparisonPixels, capturedAt);
         }
 
         private static byte[] CreateComparisonPixels(byte[] imageBytes)
@@ -549,19 +646,26 @@ namespace FehDialogExtractor
             return pixels;
         }
 
-        private static double CalculateCorrelation(byte[] previousPixels, byte[] currentPixels)
+        private double CalculateCorrelation(byte[] previousPixels, byte[] currentPixels)
         {
             if (previousPixels.Length != currentPixels.Length)
                 return 0;
 
             var count = previousPixels.Length;
+            if (count == 0)
+                return 0;
+
+            var targetSampleCount = Math.Max(1, CaptureTargetSampleCount);
+            var sampleStep = Math.Max(1, count / targetSampleCount);
+
+            var sampledCount = 0;
             double sumPrevious = 0;
             double sumCurrent = 0;
             double sumPreviousSquared = 0;
             double sumCurrentSquared = 0;
             double sumProduct = 0;
 
-            for (var i = 0; i < count; i++)
+            for (var i = 0; i < count; i += sampleStep)
             {
                 var previous = previousPixels[i];
                 var current = currentPixels[i];
@@ -571,11 +675,15 @@ namespace FehDialogExtractor
                 sumPreviousSquared += previous * previous;
                 sumCurrentSquared += current * current;
                 sumProduct += previous * current;
+                sampledCount++;
             }
 
-            var numerator = (count * sumProduct) - (sumPrevious * sumCurrent);
-            var previousDenominator = (count * sumPreviousSquared) - (sumPrevious * sumPrevious);
-            var currentDenominator = (count * sumCurrentSquared) - (sumCurrent * sumCurrent);
+            if (sampledCount == 0)
+                return 0;
+
+            var numerator = (sampledCount * sumProduct) - (sumPrevious * sumCurrent);
+            var previousDenominator = (sampledCount * sumPreviousSquared) - (sumPrevious * sumPrevious);
+            var currentDenominator = (sampledCount * sumCurrentSquared) - (sumCurrent * sumCurrent);
             var denominator = Math.Sqrt(previousDenominator * currentDenominator);
 
             if (denominator <= double.Epsilon)
@@ -588,16 +696,110 @@ namespace FehDialogExtractor
 
         private static void SaveCapturedFrame(string captureDirectory, CapturedFrame frame)
         {
-            var filePath = Path.Combine(captureDirectory, $"capture-{FormatElapsedTime(frame.Elapsed)}.png");
+            var filePath = Path.Combine(captureDirectory, $"capture-{FormatCapturedAt(frame.CapturedAt)}.png");
             File.WriteAllBytes(filePath, frame.ImageBytes);
         }
 
-        private static string FormatElapsedTime(TimeSpan elapsed)
+        private static string FormatCapturedAt(DateTime capturedAt)
         {
-            return $"{(int)elapsed.TotalHours:00}{elapsed.Minutes:00}{elapsed.Seconds:00}";
+            return capturedAt.ToString("yyyyMMdd-HHmm-ss-fff");
         }
 
-        private sealed record CapturedFrame(byte[] ImageBytes, byte[] ComparisonPixels, TimeSpan Elapsed);
+        private sealed record CapturedFrame(byte[] ImageBytes, byte[] ComparisonPixels, DateTime CapturedAt);
+
+        private sealed class UserSettings
+        {
+            public string UrlText { get; set; } = "https://www.youtube.com/@NintendoMobile/videos";
+            public string CaptureOutputDirectory { get; set; } = string.Empty;
+            public int CaptureIntervalMilliseconds { get; set; } = 500;
+            public bool? IsCaptureCorrelationEnabled { get; set; }
+            public double? CaptureCorrelationThreshold { get; set; }
+            public int? CaptureTargetSampleCount { get; set; }
+            public double? MainWindowLeft { get; set; }
+            public double? MainWindowTop { get; set; }
+            public double? MainWindowWidth { get; set; }
+            public double? MainWindowHeight { get; set; }
+            public bool? IsMainWindowMaximized { get; set; }
+        }
+
+        private void LoadUserSettings()
+        {
+            try
+            {
+                if (!File.Exists(_userSettingsFilePath))
+                    return;
+
+                var json = File.ReadAllText(_userSettingsFilePath);
+                var settings = JsonSerializer.Deserialize<UserSettings>(json);
+                if (settings == null)
+                    return;
+
+                _isLoadingUserSettings = true;
+                UrlText = string.IsNullOrWhiteSpace(settings.UrlText)
+                    ? "https://www.youtube.com/@NintendoMobile/videos"
+                    : settings.UrlText;
+                CaptureOutputDirectory = settings.CaptureOutputDirectory ?? string.Empty;
+                CaptureIntervalMilliseconds = settings.CaptureIntervalMilliseconds > 0
+                    ? settings.CaptureIntervalMilliseconds
+                    : 500;
+                IsCaptureCorrelationEnabled = settings.IsCaptureCorrelationEnabled ?? true;
+                CaptureCorrelationThreshold = settings.CaptureCorrelationThreshold.HasValue
+                    ? Math.Clamp(settings.CaptureCorrelationThreshold.Value, 0.0, 1.0)
+                    : DefaultCaptureCorrelationThreshold;
+                CaptureTargetSampleCount = settings.CaptureTargetSampleCount.HasValue
+                    ? Math.Max(1, settings.CaptureTargetSampleCount.Value)
+                    : DefaultCaptureTargetSampleCount;
+                MainWindowLeft = settings.MainWindowLeft;
+                MainWindowTop = settings.MainWindowTop;
+                MainWindowWidth = settings.MainWindowWidth;
+                MainWindowHeight = settings.MainWindowHeight;
+                IsMainWindowMaximized = settings.IsMainWindowMaximized;
+            }
+            catch (Exception exception)
+            {
+                WriteError($"ユーザー設定の読込に失敗しました: {exception.Message}");
+            }
+            finally
+            {
+                _isLoadingUserSettings = false;
+            }
+        }
+
+        public void SaveUserSettings()
+        {
+            if (_isLoadingUserSettings)
+                return;
+
+            try
+            {
+                var directoryPath = Path.GetDirectoryName(_userSettingsFilePath);
+                if (!string.IsNullOrEmpty(directoryPath))
+                {
+                    Directory.CreateDirectory(directoryPath);
+                }
+
+                var settings = new UserSettings
+                {
+                    UrlText = UrlText,
+                    CaptureOutputDirectory = CaptureOutputDirectory ?? string.Empty,
+                    CaptureIntervalMilliseconds = CaptureIntervalMilliseconds,
+                    IsCaptureCorrelationEnabled = IsCaptureCorrelationEnabled,
+                    CaptureCorrelationThreshold = CaptureCorrelationThreshold,
+                    CaptureTargetSampleCount = CaptureTargetSampleCount,
+                    MainWindowLeft = MainWindowLeft,
+                    MainWindowTop = MainWindowTop,
+                    MainWindowWidth = MainWindowWidth,
+                    MainWindowHeight = MainWindowHeight,
+                    IsMainWindowMaximized = IsMainWindowMaximized,
+                };
+                var json = JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true });
+                File.WriteAllText(_userSettingsFilePath, json);
+            }
+            catch (Exception exception)
+            {
+                WriteError($"ユーザー設定の保存に失敗しました: {exception.Message}");
+            }
+        }
 
         private async Task<string> ExtractTextFromImage()
         {

@@ -37,6 +37,7 @@ namespace FehDialogExtractor
 
             // Set DataContext for bindings
             DataContext = _viewModel;
+            ApplyWindowPlacementFromSettings();
 
             // listen for viewmodel changes (reset zoom when image changes)
             _viewModel.PropertyChanged += ViewModel_PropertyChanged;
@@ -75,6 +76,58 @@ namespace FehDialogExtractor
 
             ((INotifyCollectionChanged)_viewModel.Logs).CollectionChanged += Logs_CollectionChanged;
             Loaded += MainWindow_Loaded;
+            Closing += MainWindow_Closing;
+        }
+
+        private void MainWindow_Closing(object? sender, CancelEventArgs e)
+        {
+            SaveWindowPlacementToSettings();
+            _viewModel.SaveUserSettings();
+        }
+
+        private void ApplyWindowPlacementFromSettings()
+        {
+            if (_viewModel.MainWindowWidth.HasValue && _viewModel.MainWindowWidth.Value > 0)
+            {
+                Width = _viewModel.MainWindowWidth.Value;
+            }
+
+            if (_viewModel.MainWindowHeight.HasValue && _viewModel.MainWindowHeight.Value > 0)
+            {
+                Height = _viewModel.MainWindowHeight.Value;
+            }
+
+            if (_viewModel.MainWindowLeft.HasValue)
+            {
+                Left = _viewModel.MainWindowLeft.Value;
+            }
+
+            if (_viewModel.MainWindowTop.HasValue)
+            {
+                Top = _viewModel.MainWindowTop.Value;
+            }
+
+            if (_viewModel.IsMainWindowMaximized == true)
+            {
+                WindowState = WindowState.Maximized;
+            }
+        }
+
+        private void SaveWindowPlacementToSettings()
+        {
+            var bounds = WindowState == WindowState.Normal
+                ? new Rect(Left, Top, Width, Height)
+                : RestoreBounds;
+
+            if (bounds.Width > 0 && bounds.Height > 0)
+            {
+                _viewModel.MainWindowLeft = bounds.Left;
+                _viewModel.MainWindowTop = bounds.Top;
+                _viewModel.MainWindowWidth = bounds.Width;
+                _viewModel.MainWindowHeight = bounds.Height;
+            }
+
+            _viewModel.IsMainWindowMaximized = WindowState == WindowState.Maximized;
         }
 
         private void PreviewImage_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
