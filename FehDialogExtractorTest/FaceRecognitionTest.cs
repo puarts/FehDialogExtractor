@@ -1,5 +1,4 @@
-﻿using System.Drawing;
-using FehDialogExtractor.Sevices;
+﻿using FehDialogExtractor.Sevices;
 
 namespace FehDialogExtractorTest;
 
@@ -9,7 +8,7 @@ public class FaceRecognitionTest
     [TestMethod]
     public void ExtractFacesFromFolder_SavesDetectedFaceImageToTemporaryFolder()
     {
-        var sourceDirectoryPath = Path.Combine(AppContext.BaseDirectory, "Resources", "FaceRecognitionInputImages");
+        var sourceDirectoryPath = Path.Combine(AppContext.BaseDirectory, "../../../Resources", "FaceRecognitionInputImages");
         var outputDirectoryPath = Path.Combine(Path.GetTempPath(), $"FaceRecognitionOutput-{Guid.NewGuid():N}");
 
         try
@@ -25,7 +24,7 @@ public class FaceRecognitionTest
                 outputDirectoryPath);
 
             var savedFiles = Directory.GetFiles(outputDirectoryPath, "*.png", SearchOption.TopDirectoryOnly);
-            Assert.IsGreaterThan(0, savedFaceCount, "顔画像が保存されませんでした。");
+            Assert.AreEqual(5, savedFaceCount, "顔画像が保存されませんでした。");
             Assert.IsNotEmpty(savedFiles, "保存された顔画像ファイルが見つかりませんでした。");
             Assert.IsGreaterThan(0, new FileInfo(savedFiles[0]).Length);
         }

@@ -53,9 +53,16 @@ public sealed class FaceRecognitionService
                 }
 
                 var fileNameBase = BuildFaceOutputFileNameBase(sourceFolderPath, imageFilePath);
+                const double saveRectScale = 1.5; // 顔検出矩形の拡大率
+                const double saveRectYOffsetScale = 1.5;
                 for (var i = 0; i < faces.Length; i++)
                 {
-                    using var faceImage = new Mat(image, faces[i]);
+                    var saveRect = new Rectangle(
+                        faces[i].X - (int)(faces[i].Width * (saveRectScale - 1.0) * 0.5),
+                        faces[i].Y - (int)(faces[i].Height * (saveRectScale - 1.0) * 0.5 * saveRectYOffsetScale),
+                        (int)(faces[i].Width * saveRectScale),
+                        (int)(faces[i].Height * saveRectScale));
+                    using var faceImage = new Mat(image, saveRect);
                     var outputFilePath = Path.Combine(outputFolderPath, $"{fileNameBase}-face-{i + 1:00}.png");
                     CvInvoke.Imwrite(outputFilePath, faceImage);
                     savedFaceCount++;
@@ -75,7 +82,27 @@ public sealed class FaceRecognitionService
 
     private static string ResolveFaceCascadeFilePath()
     {
-        const string cascadeFileName = "haarcascade_frontalface_default.xml";
+        var cascadeFileNames = new[]
+        {
+            "lbpcascade_animeface.xml",
+            "haarcascade_frontalface_default.xml",
+        };
+
+        foreach (var cascadeFileName in cascadeFileNames)
+        {
+            var preferredPaths = new[]
+            {
+                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, cascadeFileName),
+                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Resources", "Cascades", cascadeFileName),
+            };
+
+            foreach (var preferredPath in preferredPaths)
+            {
+                if (File.Exists(preferredPath))
+                    return preferredPath;
+            }
+        }
+
         var packageRoots = new[]
         {
             AppDomain.CurrentDomain.BaseDirectory,
@@ -83,19 +110,22 @@ public sealed class FaceRecognitionService
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages", "emgu.cv.runtime.windows"),
         };
 
-        foreach (var packageRoot in packageRoots)
+        foreach (var cascadeFileName in cascadeFileNames)
         {
-            if (!Directory.Exists(packageRoot))
-                continue;
+            foreach (var packageRoot in packageRoots)
+            {
+                if (!Directory.Exists(packageRoot))
+                    continue;
 
-            var cascadeFilePath = Directory
-                .EnumerateFiles(packageRoot, cascadeFileName, SearchOption.AllDirectories)
-                .FirstOrDefault();
-            if (!string.IsNullOrEmpty(cascadeFilePath))
-                return cascadeFilePath;
+                var cascadeFilePath = Directory
+                    .EnumerateFiles(packageRoot, cascadeFileName, SearchOption.AllDirectories)
+                    .FirstOrDefault();
+                if (!string.IsNullOrEmpty(cascadeFilePath))
+                    return cascadeFilePath;
+            }
         }
 
-        throw new FileNotFoundException($"顔認識用カスケードファイルが見つかりません: {cascadeFileName}");
+        throw new FileNotFoundException($"顔認識用カスケードファイルが見つかりません: {string.Join(", ", cascadeFileNames)}");
     }
 
     private static string BuildFaceOutputFileNameBase(string rootFolderPath, string imageFilePath)
