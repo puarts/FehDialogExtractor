@@ -321,23 +321,17 @@ namespace FehDialogExtractor
 
         private void PreviewImage_PreviewDragOver(object sender, DragEventArgs e)
         {
-            // Allow copy if a file with image extension is dragged
             if (e.Data.GetDataPresent(DataFormats.FileDrop))
             {
                 var files = e.Data.GetData(DataFormats.FileDrop) as string[];
-                if (files != null && files.Length > 0)
+                if (files != null && files.Any(IsSupportedImageFile))
                 {
-                    var ext = System.IO.Path.GetExtension(files[0])?.ToLowerInvariant();
-                    if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".gif" || ext == ".tif" || ext == ".tiff")
-                    {
-                        e.Effects = DragDropEffects.Copy;
-                        e.Handled = true; // only mark handled when we accept the drag
-                        return;
-                    }
+                    e.Effects = DragDropEffects.Copy;
+                    e.Handled = true;
+                    return;
                 }
             }
 
-            // for other drags do not mark handled so other controls (GridSplitter etc.) receive mouse input
             e.Effects = DragDropEffects.None;
         }
 
@@ -345,36 +339,50 @@ namespace FehDialogExtractor
         {
             try
             {
-                if (e.Data.GetDataPresent(DataFormats.FileDrop))
+                if (!e.Data.GetDataPresent(DataFormats.FileDrop))
+                    return;
+
+                var files = e.Data.GetData(DataFormats.FileDrop) as string[];
+                if (files == null || files.Length == 0)
+                    return;
+
+                var imagePaths = files.Where(IsSupportedImageFile).ToArray();
+                if (imagePaths.Length == 0)
+                    return;
+
+                var ocrService = new OcrService();
+                var results = new List<string>(imagePaths.Length);
+
+                foreach (var path in imagePaths)
                 {
-                    var files = e.Data.GetData(DataFormats.FileDrop) as string[];
-                    if (files != null && files.Length > 0)
-                    {
-                        var path = files[0];
-                        // Validate extension
-                        var ext = System.IO.Path.GetExtension(path)?.ToLowerInvariant();
-                        if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".gif" || ext == ".tif" || ext == ".tiff")
-                        {
-                            _viewModel.LoadImage(path);
-                            _currentImagePath = path;
+                    _viewModel.LoadImage(path);
+                    _currentImagePath = path;
 
-                            _viewModel.WriteLog($"OCR開始: {System.IO.Path.GetFileName(path)}");
-                            var ocrService = new OcrService();
-                            var extractedText = await Task.Run(() => ocrService.ExtractTextFromImageSnippingToolOcr(path));
-                            _viewModel.ExtractedText = extractedText ?? string.Empty;
-                            _viewModel.WriteLog($"OCR完了: {System.IO.Path.GetFileName(path)}");
-
-                            e.Handled = true;
-                            return;
-                        }
-                    }
+                    _viewModel.WriteLog($"OCR開始: {System.IO.Path.GetFileName(path)}");
+                    var extractedText = await Task.Run(() => ocrService.ExtractTextFromImageSnippingToolOcr(path));
+                    results.Add(extractedText ?? string.Empty);
+                    _viewModel.WriteLog($"OCR完了: {System.IO.Path.GetFileName(path)}");
                 }
+
+                _viewModel.ExtractedText = string.Join(Environment.NewLine + "------" + Environment.NewLine, results);
+                e.Handled = true;
             }
             catch (Exception ex)
             {
                 MessageBox.Show(this, "Failed to load dropped image: " + ex.Message, "Error", MessageBoxButton.OK, MessageBoxImage.Error);
             }
-            // if not handled (not an image), leave unhandled so other controls can process the drop
+        }
+
+        private static bool IsSupportedImageFile(string path)
+        {
+            var ext = System.IO.Path.GetExtension(path)?.ToLowerInvariant();
+            return ext == ".png"
+                || ext == ".jpg"
+                || ext == ".jpeg"
+                || ext == ".bmp"
+                || ext == ".gif"
+                || ext == ".tif"
+                || ext == ".tiff";
         }
     }
 }

@@ -225,6 +225,7 @@
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
 
@@ -232,6 +233,7 @@
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <TextBlock
@@ -245,6 +247,12 @@
                                 Text="{Binding CaptureOutputDirectory, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                             <Button
                                 Grid.Column="2"
+                                Margin="8,0,0,0"
+                                Padding="12,2"
+                                Command="{Binding OpenCaptureOutputDirectoryCommand}"
+                                Content="開く" />
+                            <Button
+                                Grid.Column="3"
                                 Margin="8,0,0,0"
                                 Padding="12,2"
                                 Command="{Binding BrowseCaptureOutputDirectoryCommand}"
@@ -291,7 +299,13 @@
                                 Text="{Binding CaptureCorrelationThreshold, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, StringFormat=F3}" />
                         </Grid>
 
-                        <Grid Grid.Row="4" Margin="0,0,0,8">
+                        <CheckBox
+                            Grid.Row="4"
+                            Margin="0,0,0,8"
+                            Content="全ピクセルをサンプルする(相関サンプル数を無効化)"
+                            IsChecked="{Binding IsCaptureFullPixelSampling, Mode=TwoWay}" />
+
+                        <Grid Grid.Row="5" Margin="0,0,0,8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="140" />
@@ -309,7 +323,7 @@
                         </Grid>
 
                         <TextBlock
-                            Grid.Row="5"
+                            Grid.Row="6"
                             VerticalAlignment="Top"
                             Foreground="Gray"
                             Text="出力先が未指定の場合はアプリの実行フォルダ配下に保存されます。相関しきい値は0.0〜1.0です。相関サンプル数は大きいほど精度寄り、小さいほど高速寄りです。" />

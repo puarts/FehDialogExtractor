@@ -4,6 +4,7 @@ using Microsoft.WindowsAPICodePack.Dialogs;
 using SnippingToolOcr;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -32,6 +33,7 @@ namespace FehDialogExtractor
         public ICommand BrowseHtmlToDatabasePathCommand { get; }
         public ICommand RunHtmlToDatabaseCommand { get; }
         public ICommand BrowseCaptureOutputDirectoryCommand { get; }
+        public ICommand OpenCaptureOutputDirectoryCommand { get; }
 
         private const double DefaultCaptureCorrelationThreshold = 0.925;
         private const int DefaultCaptureTargetSampleCount = 4096;
@@ -48,6 +50,7 @@ namespace FehDialogExtractor
         private string _captureOutputDirectory = string.Empty;
         private int _captureIntervalMilliseconds = 500;
         private bool _isCaptureCorrelationEnabled = true;
+        private bool _isCaptureFullPixelSampling;
         private double _captureCorrelationThreshold = DefaultCaptureCorrelationThreshold;
         private int _captureTargetSampleCount = DefaultCaptureTargetSampleCount;
         private double? _mainWindowLeft;
@@ -127,6 +130,12 @@ namespace FehDialogExtractor
         {
             get => _captureCorrelationThreshold;
             set => _ = SetProperty(ref _captureCorrelationThreshold, Math.Clamp(value, 0.0, 1.0));
+        }
+
+        public bool IsCaptureFullPixelSampling
+        {
+            get => _isCaptureFullPixelSampling;
+            set => _ = SetProperty(ref _isCaptureFullPixelSampling, value);
         }
 
         public int CaptureTargetSampleCount
@@ -459,6 +468,29 @@ namespace FehDialogExtractor
                 }
             });
 
+            OpenCaptureOutputDirectoryCommand = new RelayCommand(p =>
+            {
+                try
+                {
+                    var directoryPath = string.IsNullOrWhiteSpace(CaptureOutputDirectory)
+                        ? AppDomain.CurrentDomain.BaseDirectory
+                        : CaptureOutputDirectory.Trim();
+
+                    Directory.CreateDirectory(directoryPath);
+
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "explorer.exe",
+                        Arguments = $"\"{directoryPath}\"",
+                        UseShellExecute = true,
+                    });
+                }
+                catch (Exception exception)
+                {
+                    WriteError($"出力先フォルダを開けませんでした: {exception.Message}");
+                }
+            });
+
             RunHtmlToDatabaseCommand = new AsyncRelayCommand(async p =>
             {
                 var topicUrl = HtmlToDatabaseTopicUrl?.Trim() ?? string.Empty;
@@ -682,8 +714,9 @@ namespace FehDialogExtractor
             if (count == 0)
                 return 0;
 
-            var targetSampleCount = Math.Max(1, CaptureTargetSampleCount);
-            var sampleStep = Math.Max(1, count / targetSampleCount);
+            var sampleStep = IsCaptureFullPixelSampling
+                ? 1
+                : Math.Max(1, count / Math.Max(1, CaptureTargetSampleCount));
 
             var sampledCount = 0;
             double sumPrevious = 0;
@@ -761,6 +794,7 @@ namespace FehDialogExtractor
             public string CaptureOutputDirectory { get; set; } = string.Empty;
             public int CaptureIntervalMilliseconds { get; set; } = 500;
             public bool? IsCaptureCorrelationEnabled { get; set; }
+            public bool? IsCaptureFullPixelSampling { get; set; }
             public double? CaptureCorrelationThreshold { get; set; }
             public int? CaptureTargetSampleCount { get; set; }
             public double? MainWindowLeft { get; set; }
@@ -792,6 +826,7 @@ namespace FehDialogExtractor
                     ? settings.CaptureIntervalMilliseconds
                     : 500;
                 IsCaptureCorrelationEnabled = settings.IsCaptureCorrelationEnabled ?? true;
+                IsCaptureFullPixelSampling = settings.IsCaptureFullPixelSampling ?? false;
                 CaptureCorrelationThreshold = settings.CaptureCorrelationThreshold.HasValue
                     ? Math.Clamp(settings.CaptureCorrelationThreshold.Value, 0.0, 1.0)
                     : DefaultCaptureCorrelationThreshold;
@@ -836,6 +871,7 @@ namespace FehDialogExtractor
                     CaptureOutputDirectory = CaptureOutputDirectory ?? string.Empty,
                     CaptureIntervalMilliseconds = CaptureIntervalMilliseconds,
                     IsCaptureCorrelationEnabled = IsCaptureCorrelationEnabled,
+                    IsCaptureFullPixelSampling = IsCaptureFullPixelSampling,
                     CaptureCorrelationThreshold = CaptureCorrelationThreshold,
                     CaptureTargetSampleCount = CaptureTargetSampleCount,
                     MainWindowLeft = MainWindowLeft,
