@@ -5,7 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Windows.Media.Media3D;
 
-namespace FehDialogExtractor;
+namespace FehDialogExtractor.Sevices;
 
 public record SkillInfo(
     string name = "",

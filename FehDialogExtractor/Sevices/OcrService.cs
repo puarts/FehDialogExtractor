@@ -14,7 +14,7 @@ using Windows.Storage.Streams;
 using System.Linq;
 using SnippingToolOcr;
 
-namespace FehDialogExtractor
+namespace FehDialogExtractor.Sevices
 {
     public enum OcrMethod
     {

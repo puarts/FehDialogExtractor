@@ -1,7 +1,7 @@
 using System;
 using System.Windows.Input;
 
-namespace FehDialogExtractor
+namespace FehDialogExtractor.Utilities
 {
     public class RelayCommand : ICommand
     {

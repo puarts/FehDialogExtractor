@@ -3,7 +3,7 @@ using System.IO;
 using System.Net.Http;
 using System.Threading.Tasks;
 
-namespace FehDialogExtractor
+namespace FehDialogExtractor.Sevices
 {
     public static class TessdataInstaller
     {

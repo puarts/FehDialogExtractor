@@ -6,9 +6,9 @@ using System.Net.Http;
 using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
 
-namespace FehDialogExtractor;
+namespace FehDialogExtractor.Sevices;
 
-public static class HtmlToDatabaseImporter
+public static class FeShadowsHtmlToDatabaseImporter
 {
     public static void HtmlToDatabase(string databasePath, IEnumerable<string> topicUrls)
     {

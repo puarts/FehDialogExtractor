@@ -1,7 +1,7 @@
 ﻿using SnippingToolOcr;
 using System.Text;
 
-namespace FehDialogExtractor;
+namespace FehDialogExtractor.Sevices;
 
 public record ExtractedMessage
 {

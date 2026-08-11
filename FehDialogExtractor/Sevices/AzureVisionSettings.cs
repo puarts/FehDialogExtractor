@@ -1,7 +1,7 @@
 using System.IO;
 using System.Text.Json;
 
-namespace FehDialogExtractor;
+namespace FehDialogExtractor.Sevices;
 
 public sealed class AzureVisionSettings
 {

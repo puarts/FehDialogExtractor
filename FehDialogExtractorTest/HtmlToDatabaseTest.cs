@@ -4,9 +4,11 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text.RegularExpressions;
+using FehDialogExtractor.Sevices;
 using Microsoft.Data.Sqlite;
 
 namespace FehDialogExtractorTest;
+
 
 [TestClass]
 public class HtmlToDatabaseTest
@@ -71,7 +73,7 @@ public class HtmlToDatabaseTest
                 DeleteTargetRowsForTest(workingConnection, expectedMagicNames, targetDiscipleNames);
             }
 
-            FehDialogExtractor.HtmlToDatabaseImporter.HtmlToDatabase(tempDatabasePath, defaultTopicUrls);
+            FeShadowsHtmlToDatabaseImporter.HtmlToDatabase(tempDatabasePath, defaultTopicUrls);
 
             using var actualConnection = new SqliteConnection($"Data Source={tempDatabasePath}");
             actualConnection.Open();

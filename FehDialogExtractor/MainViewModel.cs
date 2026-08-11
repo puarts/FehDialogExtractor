@@ -1,3 +1,4 @@
+using FehDialogExtractor.Sevices;
 using Microsoft.Web.WebView2.Wpf;
 using Microsoft.Win32;
 using Microsoft.WindowsAPICodePack.Dialogs;
@@ -14,6 +15,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using FehDialogExtractor.Utilities;
 
 namespace FehDialogExtractor
 {
@@ -34,6 +36,8 @@ namespace FehDialogExtractor
         public ICommand RunHtmlToDatabaseCommand { get; }
         public ICommand BrowseCaptureOutputDirectoryCommand { get; }
         public ICommand OpenCaptureOutputDirectoryCommand { get; }
+        public ICommand BrowseFaceRecognitionOutputDirectoryCommand { get; }
+        public ICommand RunFaceRecognitionCommand { get; }
 
         private const double DefaultCaptureCorrelationThreshold = 0.925;
         private const int DefaultCaptureTargetSampleCount = 4096;
@@ -45,9 +49,11 @@ namespace FehDialogExtractor
         private BitmapImage? _previewImage;
         private OcrMethod _selectedOcrMethod = OcrMethod.WinRT;
         private readonly ObservableCollection<LogItem> _logs = new();
+        private readonly FaceRecognitionService _faceRecognitionService = new();
         private string _htmlToDatabaseTopicUrl = "https://shadows.nintendo.com/ja-JP/topics/231/";
         private string _htmlToDatabasePath = @"F:\trunk\Websites\fire-emblem.fun\db\fe-shadows.sqlite3";
         private string _captureOutputDirectory = string.Empty;
+        private string _faceRecognitionOutputDirectory = string.Empty;
         private int _captureIntervalMilliseconds = 500;
         private bool _isCaptureCorrelationEnabled = true;
         private bool _isCaptureFullPixelSampling;
@@ -112,6 +118,12 @@ namespace FehDialogExtractor
         {
             get => _captureOutputDirectory;
             set => _ = SetProperty(ref _captureOutputDirectory, value);
+        }
+
+        public string FaceRecognitionOutputDirectory
+        {
+            get => _faceRecognitionOutputDirectory;
+            set => _ = SetProperty(ref _faceRecognitionOutputDirectory, value);
         }
 
         public int CaptureIntervalMilliseconds
@@ -491,6 +503,33 @@ namespace FehDialogExtractor
                 }
             });
 
+            BrowseFaceRecognitionOutputDirectoryCommand = new RelayCommand(p =>
+            {
+                var selectedPath = SelectFolder("切り出した顔画像の保存先フォルダを選択してください");
+                if (!string.IsNullOrEmpty(selectedPath))
+                {
+                    FaceRecognitionOutputDirectory = selectedPath;
+                }
+            });
+
+            RunFaceRecognitionCommand = new AsyncRelayCommand(async p =>
+            {
+                var outputFolderPath = FaceRecognitionOutputDirectory?.Trim() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(outputFolderPath))
+                {
+                    WriteError("顔画像の保存先フォルダを入力してください。");
+                    return;
+                }
+
+                var sourceFolderPath = SelectFolder("顔認識したい画像が保存されているフォルダを選択してください");
+                if (string.IsNullOrEmpty(sourceFolderPath))
+                    return;
+
+                WriteLog($"顔認識開始: {sourceFolderPath}");
+                await Task.Run(() => _faceRecognitionService.ExtractFacesFromFolder(sourceFolderPath, outputFolderPath, WriteLog, WriteError));
+                WriteLog("顔認識完了");
+            });
+
             RunHtmlToDatabaseCommand = new AsyncRelayCommand(async p =>
             {
                 var topicUrl = HtmlToDatabaseTopicUrl?.Trim() ?? string.Empty;
@@ -518,7 +557,7 @@ namespace FehDialogExtractor
                 try
                 {
                     WriteLog($"HtmlToDatabase 開始: {topicUrl}");
-                    await Task.Run(() => HtmlToDatabaseImporter.HtmlToDatabase(databasePath, [topicUrl]));
+                    await Task.Run(() => FeShadowsHtmlToDatabaseImporter.HtmlToDatabase(databasePath, [topicUrl]));
                     ExtractedText = $"HtmlToDatabase 完了\nURL: {topicUrl}\nDB: {databasePath}";
                     WriteLog("HtmlToDatabase 完了");
                 }
@@ -792,6 +831,7 @@ namespace FehDialogExtractor
         {
             public string UrlText { get; set; } = "https://www.youtube.com/@NintendoMobile/videos";
             public string CaptureOutputDirectory { get; set; } = string.Empty;
+            public string FaceRecognitionOutputDirectory { get; set; } = string.Empty;
             public int CaptureIntervalMilliseconds { get; set; } = 500;
             public bool? IsCaptureCorrelationEnabled { get; set; }
             public bool? IsCaptureFullPixelSampling { get; set; }
@@ -822,6 +862,7 @@ namespace FehDialogExtractor
                     ? "https://www.youtube.com/@NintendoMobile/videos"
                     : settings.UrlText;
                 CaptureOutputDirectory = settings.CaptureOutputDirectory ?? string.Empty;
+                FaceRecognitionOutputDirectory = settings.FaceRecognitionOutputDirectory ?? string.Empty;
                 CaptureIntervalMilliseconds = settings.CaptureIntervalMilliseconds > 0
                     ? settings.CaptureIntervalMilliseconds
                     : 500;
@@ -869,6 +910,7 @@ namespace FehDialogExtractor
                 {
                     UrlText = UrlText,
                     CaptureOutputDirectory = CaptureOutputDirectory ?? string.Empty,
+                    FaceRecognitionOutputDirectory = FaceRecognitionOutputDirectory ?? string.Empty,
                     CaptureIntervalMilliseconds = CaptureIntervalMilliseconds,
                     IsCaptureCorrelationEnabled = IsCaptureCorrelationEnabled,
                     IsCaptureFullPixelSampling = IsCaptureFullPixelSampling,

@@ -1,4 +1,4 @@
-using FehDialogExtractor;
+using FehDialogExtractor.Sevices;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using SnippingToolOcr;
 using System;
@@ -454,7 +454,7 @@ namespace FehDialogExtractorTest
         [TestMethod]
         public void SnippingToolOcrTest2()
         {
-            var svc = new FehDialogExtractor.OcrService();
+            var svc = new OcrService();
             var samplePath = Path.Combine(AppContext.BaseDirectory, "../../../../FehDialogExtractor/Samples",
 "SkillDesc-01.png"
                 //"Hiragana-Katakana-Gojuuon.jpg"
@@ -502,7 +502,7 @@ namespace FehDialogExtractorTest
         [TestMethod]
         public void AzureVisionOcrTest()
         {
-            var svc = new FehDialogExtractor.OcrService();
+            var svc = new OcrService();
             var samplePath = Path.Combine(AppContext.BaseDirectory, "../../../../FehDialogExtractor/Samples",
 "SampleImage2.jpg"
                 //"Hiragana-Katakana-Gojuuon.jpg"
@@ -523,7 +523,7 @@ namespace FehDialogExtractorTest
         [TestMethod]
         public void MicrofostOcrTest()
         {
-            var svc = new FehDialogExtractor.OcrService();
+            var svc = new OcrService();
             var samplePath = Path.Combine(AppContext.BaseDirectory, "../../../../FehDialogExtractor/Samples",
 "SampleImage2.jpg"
                 //"Hiragana-Katakana-Gojuuon.jpg"
@@ -538,7 +538,7 @@ namespace FehDialogExtractorTest
         public void ExtractSampleImage_ReturnsTextOrEmpty()
         {
             // Arrange
-            var svc = new FehDialogExtractor.OcrService();
+            var svc = new OcrService();
             var samplePath = Path.Combine(AppContext.BaseDirectory, "../../../../FehDialogExtractor/Samples", 
 "SampleImage2.jpg"
 //"Hiragana-Katakana-Gojuuon.jpg"
@@ -558,7 +558,7 @@ namespace FehDialogExtractorTest
 
             // Ensure traineddata available (download if necessary)
             // Use Japanese traineddata for this test
-            var ok = Task.Run(async () => await FehDialogExtractor.TessdataInstaller.EnsureTessdataAsync(new[] { "jpn" }, tessData)).GetAwaiter().GetResult();
+            var ok = Task.Run(async () => await TessdataInstaller.EnsureTessdataAsync(new[] { "jpn" }, tessData)).GetAwaiter().GetResult();
             if (!ok)
             {
                 Assert.Inconclusive($"Failed to download tessdata to '{tessData}'. Network access may be required to fetch traineddata files.");

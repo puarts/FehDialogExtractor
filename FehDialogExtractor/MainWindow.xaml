@@ -217,6 +217,51 @@
                             BorderThickness="1" />
                     </Grid>
                 </TabItem>
+                <TabItem Header="顔認識">
+                    <Grid Margin="4">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <Grid Grid.Row="0" Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock
+                                Grid.Column="0"
+                                Margin="0,0,8,0"
+                                VerticalAlignment="Center"
+                                Text="保存先" />
+                            <TextBox
+                                Grid.Column="1"
+                                VerticalAlignment="Center"
+                                Text="{Binding FaceRecognitionOutputDirectory, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                            <Button
+                                Grid.Column="2"
+                                Margin="8,0,0,0"
+                                Padding="12,2"
+                                Command="{Binding BrowseFaceRecognitionOutputDirectoryCommand}"
+                                Content="参照..." />
+                        </Grid>
+
+                        <WrapPanel Grid.Row="1" Margin="0,0,0,8" Orientation="Horizontal">
+                            <Button
+                                Padding="12,4"
+                                Command="{Binding RunFaceRecognitionCommand}"
+                                Content="フォルダから顔認識" />
+                        </WrapPanel>
+
+                        <TextBlock
+                            Grid.Row="2"
+                            VerticalAlignment="Top"
+                            Foreground="Gray"
+                            Text="実行すると入力フォルダ選択ダイアログが開き、指定フォルダ以下の画像ファイルをすべて調べて、検出した顔領域を保存先フォルダへ切り出し保存します。" />
+                    </Grid>
+                </TabItem>
                 <TabItem Header="詳細設定">
                     <Grid Margin="4">
                         <Grid.RowDefinitions>
