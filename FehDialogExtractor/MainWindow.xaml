@@ -595,7 +595,8 @@
             <Border Padding="6" BorderThickness="0">
                 <ListBox
                     Name="LogView"
-                    ItemsSource="{Binding Logs}">
+                    ItemsSource="{Binding Logs}"
+                    VirtualizingPanel.ScrollUnit="Pixel">
                     <ListBox.ItemTemplate>
                         <DataTemplate>
                             <TextBlock Text="{Binding Message}">

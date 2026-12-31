@@ -25,28 +25,30 @@ public static class FeShadowsHtmlToDatabaseImporter
         foreach (var topicUrl in topicUrls)
         {
             var html = DownloadTopicHtml(client, topicUrl);
-            if (html is null)
-            {
-                continue;
-            }
-
-            var plainText = HtmlToPlainText(html);
-            var disciple = ParseDisciple(plainText, topicUrl);
-            var magics = ParseMagics(plainText, disciple?.Name);
-
-            if (disciple is not null)
-            {
-                InsertDiscipleIfNotExists(connection, discipleColumns, disciple, magics);
-            }
-
-            foreach (var magic in magics)
-            {
-                InsertMagicIfNotExists(connection, magicColumns, magic, disciple);
-            }
+            ImportTopicHtml(connection, discipleColumns, magicColumns, html, topicUrl);
         }
     }
 
-    private static string? DownloadTopicHtml(HttpClient client, string topicUrl)
+    internal static void ImportTopicHtml(SqliteConnection connection, string html, string topicUrl)
+    {
+        ImportTopicHtml(connection, GetTableColumns(connection, "disciples"), GetTableColumns(connection, "magics"), html, topicUrl);
+    }
+
+    private static void ImportTopicHtml(SqliteConnection connection, List<string> discipleColumns, List<string> magicColumns, string html, string topicUrl)
+    {
+        var plainText = HtmlToPlainText(html);
+        var disciple = ParseDisciple(plainText, html, topicUrl)
+            ?? throw new InvalidOperationException($"使徒を抽出できませんでした: {topicUrl}");
+        var magics = ParseMagics(plainText, disciple.Name);
+
+        InsertDiscipleIfNotExists(connection, discipleColumns, disciple, magics);
+        foreach (var magic in magics)
+        {
+            InsertMagicIfNotExists(connection, magicColumns, magic, disciple);
+        }
+    }
+
+    private static string DownloadTopicHtml(HttpClient client, string topicUrl)
     {
         var candidates = new List<string> { topicUrl };
 
@@ -59,18 +61,20 @@ public static class FeShadowsHtmlToDatabaseImporter
             candidates.Add(topicUrl + "/index.html");
         }
 
+        HttpRequestException? lastError = null;
         foreach (var candidate in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             try
             {
                 return client.GetStringAsync(candidate).GetAwaiter().GetResult();
             }
-            catch (HttpRequestException)
+            catch (HttpRequestException exception)
             {
+                lastError = exception;
             }
         }
 
-        return null;
+        throw new HttpRequestException($"ページを取得できませんでした: {topicUrl}", lastError);
     }
 
     private static string HtmlToPlainText(string html)
@@ -82,15 +86,17 @@ public static class FeShadowsHtmlToDatabaseImporter
         return Regex.Replace(decoded, "\\s+", " ").Trim();
     }
 
-    private static DiscipleInfo? ParseDisciple(string text, string sourceUrl)
+    private static DiscipleInfo? ParseDisciple(string text, string html, string sourceUrl)
     {
         var fullNameMatch = Regex.Match(text, "使徒[「\"](?<full>[^」\"]+)[」\"]");
-        if (!fullNameMatch.Success)
+        var fullName = fullNameMatch.Success
+            ? fullNameMatch.Groups["full"].Value.Trim()
+            : FindDiscipleHeading(html, text);
+        if (string.IsNullOrWhiteSpace(fullName))
         {
             return null;
         }
 
-        var fullName = fullNameMatch.Groups["full"].Value.Trim();
         var name = fullName.Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? fullName;
 
         string? title = null;
@@ -125,12 +131,38 @@ public static class FeShadowsHtmlToDatabaseImporter
             SourceUrl: sourceUrl);
     }
 
+    private static string? FindDiscipleHeading(string html, string text)
+    {
+        var matches = Regex.Matches(
+            html,
+            "<h3\\b[^>]*>(?<heading>[\\s\\S]*?)</h3\\s*>(?:(?!<h[1-6]\\b)[\\s\\S])*?属性・武器：",
+            RegexOptions.IgnoreCase);
+
+        foreach (Match match in matches)
+        {
+            var heading = HtmlToPlainText(match.Groups["heading"].Value);
+            if (heading.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length >= 2 &&
+                Regex.IsMatch(text, $"[「\"]\\s*{Regex.Escape(heading)}\\s*[」\"]"))
+            {
+                return heading;
+            }
+        }
+
+        return null;
+    }
+
     private static List<MagicInfo> ParseMagics(string text, string? ownerName)
     {
         var list = new List<MagicInfo>();
+        const string formMarker = "【\\s*(?<form>光|闇)の姿で使用\\s*】\\s*";
+        const string body = "効果：(?<effect>.+?)(?:\\s*範囲：(?<range>.+?))?\\s*次の魔法使用までの時間：(?<cooldown>[^\\s]+(?:（[^）]+）)?)";
         var matches = Regex.Matches(
             text,
-            "[「\"](?<name>[^」\"]+)[」\"]\\s*効果：(?<effect>.+?)(?:\\s*範囲：(?<range>.+?))?\\s*次の魔法使用までの時間：(?<cooldown>[^\\s]+(?:（[^）]+）)?)",
+            $"[「\"](?<name>[^」\"]+)[」\"]\\s*(?:{formMarker})?{body}",
+            RegexOptions.Singleline);
+        // 同じ魔法の別形態は名前を持たず、直前の形態（と注釈）の直後に続く
+        var nextFormRegex = new Regex(
+            $"\\G\\s*(?:※[^【「]*)?{formMarker}{body}",
             RegexOptions.Singleline);
 
         foreach (Match match in matches)
@@ -141,19 +173,28 @@ public static class FeShadowsHtmlToDatabaseImporter
                 continue;
             }
 
-            var effect = match.Groups["effect"].Value.Trim();
-            var range = match.Groups["range"].Success ? match.Groups["range"].Value.Trim() : string.Empty;
-            var cooldown = match.Groups["cooldown"].Value.Trim();
+            var magic = CreateMagicInfo(name, match, ownerName);
+            var nextForm = magic.Form is null ? Match.Empty : nextFormRegex.Match(text, match.Index + match.Length);
+            if (nextForm.Success)
+            {
+                magic = magic with { AlternateForm = CreateMagicInfo(name, nextForm, ownerName) };
+            }
 
-            list.Add(new MagicInfo(
-                Name: name,
-                Effect: effect,
-                Range: range,
-                CooldownText: cooldown,
-                OwnerName: ownerName));
+            list.Add(magic);
         }
 
         return list;
+    }
+
+    private static MagicInfo CreateMagicInfo(string name, Match match, string? ownerName)
+    {
+        return new MagicInfo(
+            Name: name,
+            Effect: match.Groups["effect"].Value.Trim(),
+            Range: match.Groups["range"].Success ? match.Groups["range"].Value.Trim() : string.Empty,
+            CooldownText: match.Groups["cooldown"].Value.Trim(),
+            OwnerName: ownerName,
+            Form: match.Groups["form"].Success ? match.Groups["form"].Value : null);
     }
 
     private static int? ParseNullableInt(Match match, string groupName)
@@ -330,13 +371,18 @@ public static class FeShadowsHtmlToDatabaseImporter
     private static string BuildMagicDescription(MagicInfo magic)
     {
         var effect = FormatMagicEffect(magic.Effect);
+        var description = string.IsNullOrWhiteSpace(magic.Range)
+            ? $"{effect}\n次の魔法使用までの時間：{magic.CooldownText}"
+            : $"{effect}\n範囲：{magic.Range}\n次の魔法使用までの時間：{magic.CooldownText}";
 
-        if (string.IsNullOrWhiteSpace(magic.Range))
+        if (magic.Form is not null)
         {
-            return $"{effect}\n次の魔法使用までの時間：{magic.CooldownText}";
+            description = $"【{magic.Form}の姿で使用】\n{description}";
         }
 
-        return $"{effect}\n範囲：{magic.Range}\n次の魔法使用までの時間：{magic.CooldownText}";
+        return magic.AlternateForm is null
+            ? description
+            : $"{description}\n\n{BuildMagicDescription(magic.AlternateForm)}";
     }
 
     private static string FormatMagicEffect(string effect)
@@ -520,5 +566,7 @@ public static class FeShadowsHtmlToDatabaseImporter
         string Effect,
         string Range,
         string CooldownText,
-        string? OwnerName);
+        string? OwnerName,
+        string? Form = null,
+        MagicInfo? AlternateForm = null);
 }

@@ -2,10 +2,11 @@
 using Microsoft.Web.WebView2.Wpf;
 using Microsoft.Win32;
 using System;
-using System.Collections.Specialized;
 using System.ComponentModel;
 using System.IO;
+using System.Net.Http;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
@@ -32,6 +33,7 @@ namespace FehDialogExtractor
         private const double MinImageScale = 0.1;
         private const double MaxImageScale = 5.0;
         private const double CollapsedLogHeight = 32;
+        private static readonly HttpClient _httpClient = new();
 
         public MainWindow()
         {
@@ -89,9 +91,20 @@ namespace FehDialogExtractor
                 _previewImage.LayoutTransform = new ScaleTransform(_imageScale, _imageScale);
             }
 
-            ((INotifyCollectionChanged)_viewModel.Logs).CollectionChanged += Logs_CollectionChanged;
+            new LogAutoScroller(LogView);
+            SourceInitialized += MainWindow_SourceInitialized;
             Loaded += MainWindow_Loaded;
             Closing += MainWindow_Closing;
+        }
+
+        private void MainWindow_SourceInitialized(object? sender, EventArgs e)
+        {
+            WindowPlacement.EnsureTitleBarVisible(this);
+
+            if (_viewModel.IsMainWindowMaximized == true)
+            {
+                WindowState = WindowState.Maximized;
+            }
         }
 
         private void MainWindow_Closing(object? sender, CancelEventArgs e)
@@ -121,11 +134,6 @@ namespace FehDialogExtractor
             if (_viewModel.MainWindowTop.HasValue)
             {
                 Top = _viewModel.MainWindowTop.Value;
-            }
-
-            if (_viewModel.IsMainWindowMaximized == true)
-            {
-                WindowState = WindowState.Maximized;
             }
         }
 
@@ -274,15 +282,6 @@ namespace FehDialogExtractor
             targetHost.Child = _webViewControl;
         }
 
-        private void Logs_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
-        {
-            Dispatcher.BeginInvoke(new Action(() =>
-            {
-                if (LogView.Items.Count > 0)
-                    LogView.ScrollIntoView(LogView.Items[LogView.Items.Count - 1]);
-            }));
-        }
-
         // (theme switching removed)
 
         // Title bar drag and double-click to maximize
@@ -323,37 +322,41 @@ namespace FehDialogExtractor
 
         private void PreviewImage_PreviewDragOver(object sender, DragEventArgs e)
         {
-            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            var imageFiles = GetSupportedDroppedImageFiles(e.Data);
+            var imageUrls = GetSupportedDroppedImageUrls(e.Data);
+
+            if (imageFiles.Count > 0 || imageUrls.Count > 0)
             {
-                var files = e.Data.GetData(DataFormats.FileDrop) as string[];
-                if (files != null && files.Any(IsSupportedImageFile))
-                {
-                    e.Effects = DragDropEffects.Copy;
-                    e.Handled = true;
-                    return;
-                }
+                e.Effects = DragDropEffects.Copy;
+                e.Handled = true;
+                return;
             }
 
             e.Effects = DragDropEffects.None;
+            e.Handled = true;
         }
 
         private async void PreviewImage_PreviewDrop(object sender, DragEventArgs e)
         {
+            var tempFiles = new List<string>();
             try
             {
-                if (!e.Data.GetDataPresent(DataFormats.FileDrop))
+                var imagePaths = GetSupportedDroppedImageFiles(e.Data);
+                var imageUrls = GetSupportedDroppedImageUrls(e.Data);
+
+                foreach (var imageUrl in imageUrls)
+                {
+                    _viewModel.WriteLog($"画像をダウンロード中: {imageUrl}");
+                    var downloadedPath = await DownloadImageToTemporaryFileAsync(imageUrl);
+                    tempFiles.Add(downloadedPath);
+                    imagePaths.Add(downloadedPath);
+                    _viewModel.WriteLog($"ダウンロード完了: {imageUrl}");
+                }
+
+                if (imagePaths.Count == 0)
                     return;
 
-                var files = e.Data.GetData(DataFormats.FileDrop) as string[];
-                if (files == null || files.Length == 0)
-                    return;
-
-                var imagePaths = files.Where(IsSupportedImageFile).ToArray();
-                if (imagePaths.Length == 0)
-                    return;
-
-                var ocrService = new OcrService();
-                var results = new List<string>(imagePaths.Length);
+                var results = new List<string>(imagePaths.Count);
 
                 foreach (var path in imagePaths)
                 {
@@ -361,7 +364,7 @@ namespace FehDialogExtractor
                     _currentImagePath = path;
 
                     _viewModel.WriteLog($"OCR開始: {System.IO.Path.GetFileName(path)}");
-                    var extractedText = await Task.Run(() => ocrService.ExtractTextFromImageSnippingToolOcr(path));
+                    var extractedText = await _viewModel.ExtractTextFromImage();
                     results.Add(extractedText ?? string.Empty);
                     _viewModel.WriteLog($"OCR完了: {System.IO.Path.GetFileName(path)}");
                 }
@@ -373,11 +376,171 @@ namespace FehDialogExtractor
             {
                 MessageBox.Show(this, "Failed to load dropped image: " + ex.Message, "Error", MessageBoxButton.OK, MessageBoxImage.Error);
             }
+            finally
+            {
+                foreach (var tempFile in tempFiles)
+                {
+                    try
+                    {
+                        if (File.Exists(tempFile))
+                        {
+                            File.Delete(tempFile);
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+        }
+
+        private static List<string> GetSupportedDroppedImageFiles(IDataObject data)
+        {
+            if (!data.GetDataPresent(DataFormats.FileDrop))
+                return new List<string>();
+
+            var files = data.GetData(DataFormats.FileDrop) as string[];
+            if (files == null || files.Length == 0)
+                return new List<string>();
+
+            return files.Where(IsSupportedImageFile).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        private static List<string> GetSupportedDroppedImageUrls(IDataObject data)
+        {
+            var urls = new List<string>();
+            foreach (var text in EnumerateDroppedTexts(data))
+            {
+                var candidates = text.Split(new[] { '\r', '\n', '\t', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                foreach (var candidate in candidates)
+                {
+                    if (IsSupportedImageUrl(candidate))
+                    {
+                        urls.Add(candidate);
+                    }
+                }
+            }
+
+            return urls.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        private static IEnumerable<string> EnumerateDroppedTexts(IDataObject data)
+        {
+            var formats = new[]
+            {
+                "UniformResourceLocatorW",
+                "UniformResourceLocator",
+                "text/uri-list",
+                DataFormats.UnicodeText,
+                DataFormats.Text
+            };
+
+            foreach (var format in formats)
+            {
+                if (!data.GetDataPresent(format))
+                    continue;
+
+                var value = data.GetData(format);
+                var text = ConvertDragDataToText(value);
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    yield return text;
+                }
+            }
+        }
+
+        private static string? ConvertDragDataToText(object? value)
+        {
+            if (value is string text)
+                return text;
+
+            if (value is MemoryStream memoryStream)
+            {
+                var streamBytes = memoryStream.ToArray();
+                return DecodeBytesToText(streamBytes);
+            }
+
+            if (value is byte[] bytes)
+            {
+                return DecodeBytesToText(bytes);
+            }
+
+            return null;
+        }
+
+        private static string DecodeBytesToText(byte[] bytes)
+        {
+            if (bytes.Length == 0)
+                return string.Empty;
+
+            var unicodeText = Encoding.Unicode.GetString(bytes).TrimEnd('\0');
+            if (unicodeText.Contains("http", StringComparison.OrdinalIgnoreCase))
+                return unicodeText;
+
+            return Encoding.UTF8.GetString(bytes).TrimEnd('\0');
+        }
+
+        private static bool IsSupportedImageUrl(string candidate)
+        {
+            if (!Uri.TryCreate(candidate.Trim(), UriKind.Absolute, out var uri))
+                return false;
+
+            if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+                return false;
+
+            var extension = Path.GetExtension(uri.AbsolutePath);
+            return IsSupportedImageExtension(extension);
+        }
+
+        private static async Task<string> DownloadImageToTemporaryFileAsync(string imageUrl)
+        {
+            using var response = await _httpClient.GetAsync(imageUrl, HttpCompletionOption.ResponseHeadersRead);
+            response.EnsureSuccessStatusCode();
+
+            var mediaType = response.Content.Headers.ContentType?.MediaType;
+            if (!string.IsNullOrWhiteSpace(mediaType)
+                && !mediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException($"URL のコンテンツタイプが画像ではありません: {mediaType}");
+            }
+
+            var extension = ResolveImageExtension(imageUrl, mediaType);
+            var tempFilePath = Path.Combine(Path.GetTempPath(), $"FehDialogExtractor_{Guid.NewGuid():N}{extension}");
+
+            await using var sourceStream = await response.Content.ReadAsStreamAsync();
+            await using var destinationStream = File.Create(tempFilePath);
+            await sourceStream.CopyToAsync(destinationStream);
+
+            return tempFilePath;
+        }
+
+        private static string ResolveImageExtension(string imageUrl, string? mediaType)
+        {
+            var uri = new Uri(imageUrl);
+            var urlExtension = Path.GetExtension(uri.AbsolutePath)?.ToLowerInvariant();
+            if (IsSupportedImageExtension(urlExtension))
+                return urlExtension!;
+
+            return mediaType?.ToLowerInvariant() switch
+            {
+                "image/jpeg" => ".jpg",
+                "image/png" => ".png",
+                "image/gif" => ".gif",
+                "image/bmp" => ".bmp",
+                "image/tiff" => ".tif",
+                _ => ".png"
+            };
         }
 
         private static bool IsSupportedImageFile(string path)
         {
-            var ext = System.IO.Path.GetExtension(path)?.ToLowerInvariant();
+            var ext = Path.GetExtension(path);
+            return IsSupportedImageExtension(ext);
+        }
+
+        private static bool IsSupportedImageExtension(string? extension)
+        {
+            var ext = extension?.ToLowerInvariant();
             return ext == ".png"
                 || ext == ".jpg"
                 || ext == ".jpeg"

@@ -47,7 +47,7 @@ namespace FehDialogExtractor
         private string? _currentImagePath;
         private string _extractedText = string.Empty;
         private BitmapImage? _previewImage;
-        private OcrMethod _selectedOcrMethod = OcrMethod.WinRT;
+        private OcrMethod _selectedOcrMethod = OcrMethod.SnippingToolOcr;
         private readonly ObservableCollection<LogItem> _logs = new();
         private readonly FaceRecognitionService _faceRecognitionService = new();
         private string _htmlToDatabaseTopicUrl = "https://shadows.nintendo.com/ja-JP/topics/231/";
@@ -932,7 +932,7 @@ namespace FehDialogExtractor
             }
         }
 
-        private async Task<string> ExtractTextFromImage()
+        public async Task<string> ExtractTextFromImage()
         {
             try
             {

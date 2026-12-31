@@ -61,7 +61,10 @@ namespace FehDialogExtractor.Sevices
             {
                 try
                 {
-                    if (File.Exists(preprocessedImagePath)) File.Delete(preprocessedImagePath);
+                    if (setting.IsPreprocessImageEnabled && File.Exists(preprocessedImagePath))
+                    {
+                        File.Delete(preprocessedImagePath);
+                    }
                 }
                 catch
                 {
