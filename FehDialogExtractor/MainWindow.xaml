@@ -29,129 +29,6 @@
             </Grid.ColumnDefinitions>
 
             <TabControl Name="OcrSettingRoot" Grid.Column="0">
-                <TabItem Header="WebページOCR">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="2*" />
-                            <ColumnDefinition Width="6" />
-                            <ColumnDefinition Width="3*" />
-                        </Grid.ColumnDefinitions>
-
-                        <Grid Grid.Column="0">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="*" />
-                            </Grid.RowDefinitions>
-                            <Grid Grid.Row="0" Margin="0,0,0,4">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <TextBox
-                                    x:Name="UrlTextBox"
-                                    Grid.Column="0"
-                                    HorizontalAlignment="Stretch"
-                                    VerticalAlignment="Center"
-                                    Text="{Binding UrlText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
-                                    <TextBox.InputBindings>
-                                        <KeyBinding
-                                            Key="Enter"
-                                            Command="{Binding NavigateCommand}"
-                                            CommandParameter="{Binding ElementName=webView}" />
-                                    </TextBox.InputBindings>
-                                </TextBox>
-                                <Button
-                                    x:Name="NavigateButton"
-                                    Grid.Column="1"
-                                    Width="60"
-                                    Margin="8,0,0,0"
-                                    Command="{Binding NavigateCommand}"
-                                    CommandParameter="{Binding ElementName=webView}"
-                                    Content="更新" />
-                            </Grid>
-                            <WrapPanel
-                                Grid.Row="1"
-                                Margin="0,0,0,4"
-                                Orientation="Horizontal">
-                                <Button
-                                    x:Name="CaptureButton"
-                                    Width="120"
-                                    Margin="0,0,8,4"
-                                    HorizontalAlignment="Left"
-                                    Command="{Binding CaptureCommand}"
-                                    CommandParameter="{Binding ElementName=webView}"
-                                    Content="テキストを抽出" />
-                                <Button
-                                    Width="120"
-                                    Margin="0,0,8,4"
-                                    Command="{Binding StartCaptureImagesCommand}"
-                                    CommandParameter="{Binding ElementName=webView}">
-                                    <Button.Style>
-                                        <Style TargetType="Button">
-                                            <Setter Property="Content" Value="キャプチャ開始" />
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsCapturing}" Value="True">
-                                                    <Setter Property="Content" Value="キャプチャ中..." />
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </Button.Style>
-                                </Button>
-                                <Button
-                                    Margin="0,0,8,4"
-                                    Command="{Binding RegisterSkillCommand}"
-                                    Content="スキル登録.." />
-                                <Button
-                                    Margin="0,0,0,4"
-                                    Command="{Binding ExtractTextFromFolderImagesCommand}"
-                                    Content="テキスト抽出.." />
-                            </WrapPanel>
-                            <Border
-                                x:Name="WebViewHostOcr"
-                                Grid.Row="2"
-                                BorderThickness="1">
-                                <wv2:WebView2 x:Name="webView" />
-                            </Border>
-                        </Grid>
-
-                        <GridSplitter
-                            Grid.Column="1"
-                            Width="6"
-                            HorizontalAlignment="Stretch"
-                            VerticalAlignment="Stretch"
-                            Cursor="SizeWE"
-                            ResizeBehavior="PreviousAndNext"
-                            ResizeDirection="Columns"
-                            ShowsPreview="True" />
-
-                        <Border
-                            Grid.Column="2"
-                            Margin="8,0,0,0"
-                            Padding="4"
-                            BorderBrush="Gray"
-                            BorderThickness="1">
-                            <Grid>
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="*" />
-                                </Grid.RowDefinitions>
-                                <TextBlock
-                                    Grid.Row="0"
-                                    Margin="0,0,0,8"
-                                    FontWeight="Bold"
-                                    Text="抽出したテキスト" />
-                                <TextBox
-                                    Grid.Row="1"
-                                    AcceptsReturn="True"
-                                    HorizontalScrollBarVisibility="Auto"
-                                    Text="{Binding ExtractedText, Mode=TwoWay}"
-                                    TextWrapping="Wrap"
-                                    VerticalScrollBarVisibility="Auto" />
-                            </Grid>
-                        </Border>
-                    </Grid>
-                </TabItem>
                 <TabItem Header="Webページキャプチャ">
                     <Grid>
                         <Grid.RowDefinitions>
@@ -214,7 +91,9 @@
                         <Border
                             x:Name="WebViewHostCapture"
                             Grid.Row="2"
-                            BorderThickness="1" />
+                            BorderThickness="1">
+                            <wv2:WebView2 x:Name="webView" />
+                        </Border>
                     </Grid>
                 </TabItem>
                 <TabItem Header="顔認識">

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.22621.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Tesseract" Version="4.1.1" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.1404.49" />
+    <ProjectReference Include="..\..\SnippingToolOcrSharp\SnippingToolOcr\SnippingToolOcr.csproj" />
+    <InternalsVisibleTo Include="FehDialogExtractorTest" />
+  </ItemGroup>
+</Project>

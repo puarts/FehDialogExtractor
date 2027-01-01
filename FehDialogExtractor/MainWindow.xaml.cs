@@ -23,10 +23,7 @@ namespace FehDialogExtractor
     {
         private string _currentImagePath;
         private System.Windows.Controls.Image? _previewImage;
-        private WebView2? _webViewControl;
         private TabControl? _ocrSettingRoot;
-        private Border? _webViewHostOcr;
-        private Border? _webViewHostCapture;
         private MainViewModel _viewModel;
         private double _imageScale = 1.0;
         private double _lastExpandedLogHeight = 100;
@@ -52,17 +49,13 @@ namespace FehDialogExtractor
 
             // Resolve controls by name instead of relying on generated fields
             _previewImage = FindName("PreviewImage") as System.Windows.Controls.Image;
-            _webViewControl = FindName("webView") as WebView2;
             _ocrSettingRoot = FindName("OcrSettingRoot") as TabControl;
-            _webViewHostOcr = FindName("WebViewHostOcr") as Border;
-            _webViewHostCapture = FindName("WebViewHostCapture") as Border;
             if (_ocrSettingRoot != null)
             {
                 var maxTabIndex = Math.Max(0, _ocrSettingRoot.Items.Count - 1);
                 _ocrSettingRoot.SelectedIndex = Math.Min(_viewModel.SelectedOcrSettingTabIndex, maxTabIndex);
                 _ocrSettingRoot.SelectionChanged += OcrSettingRoot_SelectionChanged;
             }
-            MoveSharedWebViewToActiveTab();
 
             // Wire up title bar and window buttons (avoid XAML event references)
             var titleBar = FindName("TitleBar") as Border;
@@ -244,8 +237,6 @@ namespace FehDialogExtractor
 
         private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
         {
-            //_viewModel.UrlText = "https://www.youtube.com/watch?v=M4tG0AuhgRM";
-            MoveSharedWebViewToActiveTab();
             await _viewModel.NavigateToUrlAsync(webView, _viewModel.UrlText);
         }
 
@@ -258,28 +249,6 @@ namespace FehDialogExtractor
                 return;
 
             _viewModel.SelectedOcrSettingTabIndex = _ocrSettingRoot?.SelectedIndex ?? 0;
-            MoveSharedWebViewToActiveTab();
-        }
-
-        private void MoveSharedWebViewToActiveTab()
-        {
-            if (_webViewControl == null)
-                return;
-
-            var selectedIndex = _ocrSettingRoot?.SelectedIndex ?? 0;
-            var targetHost = selectedIndex == 1 ? _webViewHostCapture : _webViewHostOcr;
-            if (targetHost == null)
-                return;
-
-            if (_webViewControl.Parent is Border currentHost && currentHost == targetHost)
-                return;
-
-            if (_webViewControl.Parent is Border previousHost)
-            {
-                previousHost.Child = null;
-            }
-
-            targetHost.Child = _webViewControl;
         }
 
         // (theme switching removed)

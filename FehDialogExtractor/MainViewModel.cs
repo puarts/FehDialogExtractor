@@ -1,4 +1,5 @@
 using FehDialogExtractor.Sevices;
+using FehOcr.Common;
 using Microsoft.Web.WebView2.Wpf;
 using Microsoft.Win32;
 using Microsoft.WindowsAPICodePack.Dialogs;
@@ -19,19 +20,14 @@ using FehDialogExtractor.Utilities;
 
 namespace FehDialogExtractor
 {
-    public record StringConversionInfo(string Source, string Destination);
-
     public class MainViewModel : INotifyPropertyChanged
     {
         public ICommand NavigateCommand { get; }
-        public ICommand CaptureCommand { get; }
         public ICommand StartCaptureImagesCommand { get; }
         public ICommand ForceCaptureImageCommand { get; }
         public ICommand OpenImageCommand { get; }
         public ICommand ExtractCommand { get; }
         public ICommand SaveCommand { get; }
-        public ICommand RegisterSkillCommand { get; }
-        public ICommand ExtractTextFromFolderImagesCommand { get; }
         public ICommand BrowseCaptureOutputDirectoryCommand { get; }
         public ICommand OpenCaptureOutputDirectoryCommand { get; }
         public ICommand BrowseFaceRecognitionOutputDirectoryCommand { get; }
@@ -39,8 +35,6 @@ namespace FehDialogExtractor
 
         private const double DefaultCaptureCorrelationThreshold = 0.925;
         private const int DefaultCaptureTargetSampleCount = 4096;
-        private const int CaptureComparisonWidth = 160;
-        private const int CaptureComparisonHeight = 90;
 
         private string? _currentImagePath;
         private string _extractedText = string.Empty;
@@ -62,7 +56,7 @@ namespace FehDialogExtractor
         private bool? _isMainWindowMaximized;
         private int _selectedOcrSettingTabIndex;
         private string? _activeCaptureDirectory;
-        private readonly SemaphoreSlim _captureFrameLock = new(1, 1);
+        private readonly WebCaptureService _captureService = new();
         private bool _isLoadingUserSettings;
         private readonly string _userSettingsFilePath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -230,51 +224,6 @@ namespace FehDialogExtractor
                     await NavigateToUrlAsync(webView, UrlText);
             });
 
-            RegisterSkillCommand = new AsyncRelayCommand(async p =>
-            {
-                var imageFolderPath = SelectFolder("スキル画像が保存されているフォルダを選択してください");
-                if (string.IsNullOrEmpty(imageFolderPath))
-                    return;
-
-                _ = Task.Run(() =>
-                {
-                    try
-                    {
-                        var ocr = new Ocr();
-                        if (!ocr.IsAvailable)
-                            throw new InvalidOperationException("SnippingToolOcr is not available. Snipping Tool may not be installed.");
-
-                        var imageFilePaths = Directory.EnumerateFiles(imageFolderPath, "*.png");
-
-                        string dbPath = @"F:\trunk\Websites\fire-emblem.fun\db\feh-skills.sqlite3";
-                        ExtractedText = "";
-                        foreach (var imageFilePath in imageFilePaths)
-                        {
-                            WriteLog($"処理中..{imageFilePath}");
-                            if (!SkillInfoExtractor.ExaminesIsSkillInfoImage(imageFilePath))
-                            {
-                                WriteLog("スキップ");
-                                continue;
-                            }
-                            var skillInfos = SkillInfoExtractor.ExtractSKillInfos(imageFilePath);
-                            foreach (var skillInfo in skillInfos)
-                            {
-                                ExtractedText += skillInfo.name + Environment.NewLine;
-                                WriteLog($"detected {skillInfo.name}");
-                            }
-                            SkillInfoExtractor.AddSkillRowsToSqlite3Db(skillInfos, dbPath);
-                            WriteLog("登録完了");
-                        }
-
-                        WriteLog("全ての画像のスキル登録処理が完了しました");
-                    }
-                    catch (Exception exception)
-                    {
-                        WriteError($"スキル登録処理でエラーが発生しました: {exception.Message}");
-                    }
-                });
-            });
-
             StartCaptureImagesCommand = new AsyncRelayCommand(async p =>
             {
                 var webView = p as WebView2 ?? throw new ArgumentException("WebView2 is required.", nameof(p));
@@ -291,7 +240,10 @@ namespace FehDialogExtractor
                 IsCapturing = true;
                 try
                 {
-                    await CaptureImagesPeriodicallyAsync(webView);
+                    _activeCaptureDirectory = WebCaptureService.ResolveDirectory(CaptureOutputDirectory);
+                    await _captureService.RunAsync(webView, _activeCaptureDirectory, CaptureIntervalMilliseconds,
+                        () => IsCapturing, () => IsCaptureCorrelationEnabled, () => CaptureCorrelationThreshold,
+                        () => IsCaptureFullPixelSampling, () => CaptureTargetSampleCount);
                 }
                 catch (Exception exception)
                 {
@@ -315,41 +267,10 @@ namespace FehDialogExtractor
 
                 var captureDirectory = !string.IsNullOrWhiteSpace(_activeCaptureDirectory)
                     ? _activeCaptureDirectory
-                    : ResolveCaptureDirectory();
+                    : WebCaptureService.ResolveDirectory(CaptureOutputDirectory);
 
-                var currentFrame = await CaptureFrameAsync(webView);
-                SaveCapturedFrame(captureDirectory, currentFrame);
+                await _captureService.SaveCurrentAsync(webView, captureDirectory);
                 WriteLog($"強制キャプチャ保存: {Path.GetFileName(captureDirectory)}");
-            });
-
-            CaptureCommand = new AsyncRelayCommand(async p =>
-            {
-                var webView = p as WebView2;
-                if (webView != null)
-                {
-                    var settingsPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "../../../azurevision.json");
-                    try
-                    {
-                        var extractedText = await CaptureAndExtractFromWebViewAsync(webView, settingsPath);
-                        extractedText = extractedText
-                            .Replace(" ", "")
-                            .Replace("·", "・")
-                            ;
-
-                        if (string.IsNullOrEmpty(ExtractedText))
-                        {
-                            ExtractedText = extractedText;
-                        }
-                        else
-                        {
-                            ExtractedText += "\n\n====================\n\n" + extractedText;
-                        }
-                    }
-                    catch (Exception exception)
-                    {
-                        ExtractedText = $"Error during capture and OCR: {exception.Message}";
-                    }
-                }
             });
 
             OpenImageCommand = new RelayCommand(p =>
@@ -370,42 +291,6 @@ namespace FehDialogExtractor
                 }
 
                 ExtractedText = await ExtractTextFromImage();
-            });
-
-            ExtractTextFromFolderImagesCommand = new AsyncRelayCommand(async p =>
-            {
-                var imageFolderPath = SelectFolder("テキスト抽出したい画像が保存されているフォルダを選択してください");
-                if (string.IsNullOrEmpty(imageFolderPath))
-                    return;
-
-                _ = Task.Run(() =>
-                {
-                    try
-                    {
-                        var ocr = new Ocr();
-                        if (!ocr.IsAvailable)
-                            throw new InvalidOperationException("SnippingToolOcr is not available. Snipping Tool may not be installed.");
-
-                        var imageFilePaths = Directory.EnumerateFiles(imageFolderPath, "*.png");
-                        foreach (var imageFilePath in imageFilePaths)
-                        {
-                            WriteLog($"処理中..{imageFilePath}");
-                            var lines = ocr.ConvertToText(imageFilePath);
-                            StringBuilder sb = new StringBuilder();
-                            foreach (var line in lines)
-                            {
-                                sb.AppendLine(line.Text);
-                            }
-                            ExtractedText += sb.ToString() + Environment.NewLine + "====================" + Environment.NewLine;
-                        }
-
-                        WriteLog("全ての画像のテキスト抽出処理が完了しました");
-                    }
-                    catch (Exception exception)
-                    {
-                        WriteError($"テキスト抽出処理でエラーが発生しました: {exception.Message}");
-                    }
-                });
             });
 
             SaveCommand = new RelayCommand(p =>
@@ -511,227 +396,6 @@ namespace FehDialogExtractor
             webView.CoreWebView2.Navigate(url);
         }
 
-        public async Task<string> CaptureAndExtractFromWebViewAsync(WebView2? webView, string azureSettingsPath)
-        {
-            if (webView == null)
-                throw new ArgumentNullException(nameof(webView));
-
-            if (webView.CoreWebView2 == null)
-                await webView.EnsureCoreWebView2Async();
-
-            using var ms = new MemoryStream();
-            await webView.CoreWebView2.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png, ms);
-            ms.Position = 0;
-
-            OcrMethod method = OcrMethod.SnippingToolOcr;
-            var ocr = new OcrService();
-            string text = string.Empty;
-            switch (method)
-            {
-                case OcrMethod.SnippingToolOcr:
-                    {
-                        text = ocr.ExtractTextFromImageSnippingToolOcr(ms);
-                    }
-                    break;
-                case OcrMethod.AzureVision:
-                    {
-                        var settings = AzureVisionSettings.LoadAzureVisionSettings(azureSettingsPath);
-                        text = await ocr.ExtractTextFromImageAzureVision(ms, settings.Endpoint, settings.ApiKey);
-                    }
-                    break;
-            }
-
-
-
-            var result = RemoveUnneccesaryLineBreaks((text),
-                ExtractedMessage.ContinuousLineEndStrings.Keys);
-            result = result.Replace(Environment.NewLine + "(", "(");
-            return result
-                .Replace("·", "・");
-        }
-
-
-
-
-
-
-        private async Task CaptureImagesPeriodicallyAsync(WebView2 webView)
-        {
-            var captureDirectory = ResolveCaptureDirectory();
-            _activeCaptureDirectory = captureDirectory;
-            var captureInterval = TimeSpan.FromMilliseconds(Math.Max(1, CaptureIntervalMilliseconds));
-
-            CapturedFrame? previousFrame = null;
-            var previousFrameHadHighCorrelation = false;
-
-            while (IsCapturing)
-            {
-                var currentFrame = await CaptureFrameAsync(webView);
-
-                if (!IsCaptureCorrelationEnabled)
-                {
-                    SaveCapturedFrame(captureDirectory, currentFrame);
-                }
-                else if (previousFrame == null)
-                {
-                    previousFrame = currentFrame;
-                }
-                else
-                {
-                    var correlation = CalculateCorrelation(previousFrame.ComparisonPixels, currentFrame.ComparisonPixels);
-                    if (correlation >= CaptureCorrelationThreshold)
-                    {
-                        previousFrameHadHighCorrelation = true;
-                    }
-                    else
-                    {
-                        if (previousFrameHadHighCorrelation)
-                        {
-                            SaveCapturedFrame(captureDirectory, previousFrame);
-                        }
-
-                        previousFrame = currentFrame;
-                        previousFrameHadHighCorrelation = false;
-                    }
-                }
-
-                if (!IsCapturing)
-                    break;
-
-                await Task.Delay(captureInterval);
-            }
-
-            if (IsCaptureCorrelationEnabled && previousFrame != null && previousFrameHadHighCorrelation)
-            {
-                SaveCapturedFrame(captureDirectory, previousFrame);
-            }
-        }
-
-        private async Task<CapturedFrame> CaptureFrameAsync(WebView2 webView)
-        {
-            await _captureFrameLock.WaitAsync();
-            try
-            {
-                using var stream = new MemoryStream();
-                await webView.CoreWebView2.CapturePreviewAsync(
-                    Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png,
-                    stream);
-
-                var imageBytes = stream.ToArray();
-                var comparisonPixels = CreateComparisonPixels(imageBytes);
-                var capturedAt = DateTime.Now;
-                return new CapturedFrame(imageBytes, comparisonPixels, capturedAt);
-            }
-            finally
-            {
-                _captureFrameLock.Release();
-            }
-        }
-
-        private static byte[] CreateComparisonPixels(byte[] imageBytes)
-        {
-            using var stream = new MemoryStream(imageBytes);
-            var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-
-            BitmapSource source = decoder.Frames[0];
-            if (source.PixelWidth != CaptureComparisonWidth || source.PixelHeight != CaptureComparisonHeight)
-            {
-                source = new TransformedBitmap(
-                    source,
-                    new ScaleTransform(
-                        (double)CaptureComparisonWidth / source.PixelWidth,
-                        (double)CaptureComparisonHeight / source.PixelHeight));
-            }
-
-            var grayBitmap = new FormatConvertedBitmap(source, PixelFormats.Gray8, null, 0);
-            var pixels = new byte[grayBitmap.PixelWidth * grayBitmap.PixelHeight];
-            grayBitmap.CopyPixels(pixels, grayBitmap.PixelWidth, 0);
-            return pixels;
-        }
-
-        private double CalculateCorrelation(byte[] previousPixels, byte[] currentPixels)
-        {
-            if (previousPixels.Length != currentPixels.Length)
-                return 0;
-
-            var count = previousPixels.Length;
-            if (count == 0)
-                return 0;
-
-            var sampleStep = IsCaptureFullPixelSampling
-                ? 1
-                : Math.Max(1, count / Math.Max(1, CaptureTargetSampleCount));
-
-            var sampledCount = 0;
-            double sumPrevious = 0;
-            double sumCurrent = 0;
-            double sumPreviousSquared = 0;
-            double sumCurrentSquared = 0;
-            double sumProduct = 0;
-
-            for (var i = 0; i < count; i += sampleStep)
-            {
-                var previous = previousPixels[i];
-                var current = currentPixels[i];
-
-                sumPrevious += previous;
-                sumCurrent += current;
-                sumPreviousSquared += previous * previous;
-                sumCurrentSquared += current * current;
-                sumProduct += previous * current;
-                sampledCount++;
-            }
-
-            if (sampledCount == 0)
-                return 0;
-
-            var numerator = (sampledCount * sumProduct) - (sumPrevious * sumCurrent);
-            var previousDenominator = (sampledCount * sumPreviousSquared) - (sumPrevious * sumPrevious);
-            var currentDenominator = (sampledCount * sumCurrentSquared) - (sumCurrent * sumCurrent);
-            var denominator = Math.Sqrt(previousDenominator * currentDenominator);
-
-            if (denominator <= double.Epsilon)
-            {
-                return previousPixels.AsSpan().SequenceEqual(currentPixels) ? 1 : 0;
-            }
-
-            return numerator / denominator;
-        }
-
-        private string ResolveCaptureDirectory()
-        {
-            var hasCustomOutputDirectory = !string.IsNullOrWhiteSpace(CaptureOutputDirectory);
-            var baseCaptureDirectory = hasCustomOutputDirectory
-                ? CaptureOutputDirectory.Trim()
-                : AppDomain.CurrentDomain.BaseDirectory;
-            var captureDirectory = hasCustomOutputDirectory
-                ? baseCaptureDirectory
-                : Path.Combine(baseCaptureDirectory, $"Capture-{DateTime.Now:yyyyMMdd-HHmmss}");
-            Directory.CreateDirectory(captureDirectory);
-            return captureDirectory;
-        }
-
-        private static void SaveCapturedFrame(string captureDirectory, CapturedFrame frame)
-        {
-            var fileNameBase = $"capture-{FormatCapturedAt(frame.CapturedAt)}";
-            var filePath = Path.Combine(captureDirectory, fileNameBase + ".png");
-            var suffix = 1;
-            while (File.Exists(filePath))
-            {
-                filePath = Path.Combine(captureDirectory, $"{fileNameBase}-{suffix:00}.png");
-                suffix++;
-            }
-
-            File.WriteAllBytes(filePath, frame.ImageBytes);
-        }
-
-        private static string FormatCapturedAt(DateTime capturedAt)
-        {
-            return capturedAt.ToString("yyyyMMdd-HHmm-ss-fff");
-        }
-
-        private sealed record CapturedFrame(byte[] ImageBytes, byte[] ComparisonPixels, DateTime CapturedAt);
-
         private sealed class UserSettings
         {
             public string UrlText { get; set; } = "https://www.youtube.com/@NintendoMobile/videos";
@@ -785,7 +449,7 @@ namespace FehDialogExtractor
                 MainWindowHeight = settings.MainWindowHeight;
                 IsMainWindowMaximized = settings.IsMainWindowMaximized;
                 SelectedOcrSettingTabIndex = settings.SelectedOcrSettingTabIndex.HasValue
-                    ? Math.Max(0, settings.SelectedOcrSettingTabIndex.Value)
+                    ? Math.Max(0, settings.SelectedOcrSettingTabIndex.Value - 1)
                     : 0;
             }
             catch (Exception exception)
@@ -826,7 +490,7 @@ namespace FehDialogExtractor
                     MainWindowWidth = MainWindowWidth,
                     MainWindowHeight = MainWindowHeight,
                     IsMainWindowMaximized = IsMainWindowMaximized,
-                    SelectedOcrSettingTabIndex = SelectedOcrSettingTabIndex,
+                    SelectedOcrSettingTabIndex = SelectedOcrSettingTabIndex + 1,
                 };
                 var json = JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true });
                 File.WriteAllText(_userSettingsFilePath, json);
@@ -863,16 +527,6 @@ namespace FehDialogExtractor
             {
                 return "OCR failed: " + ex.Message;
             }
-        }
-
-        private string RemoveUnneccesaryLineBreaks(string str, IEnumerable<string> lineEndStrings)
-        {
-            string result = str;
-            foreach (var endStr in lineEndStrings)
-            {
-                result = result.Replace(endStr + Environment.NewLine, endStr);
-            }
-            return result;
         }
 
         public async Task<string?> ExtractTextFromCurrentImageAsync()

@@ -32,7 +32,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\SnippingToolOcrSharp\SnippingToolOcr\SnippingToolOcr.csproj" />
+    <ProjectReference Include="..\FehOcr.Common\FehOcr.Common.csproj" />
   </ItemGroup>
 
 </Project>
