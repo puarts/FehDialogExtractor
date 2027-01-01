@@ -32,8 +32,6 @@ namespace FehDialogExtractor
         public ICommand SaveCommand { get; }
         public ICommand RegisterSkillCommand { get; }
         public ICommand ExtractTextFromFolderImagesCommand { get; }
-        public ICommand BrowseHtmlToDatabasePathCommand { get; }
-        public ICommand RunHtmlToDatabaseCommand { get; }
         public ICommand BrowseCaptureOutputDirectoryCommand { get; }
         public ICommand OpenCaptureOutputDirectoryCommand { get; }
         public ICommand BrowseFaceRecognitionOutputDirectoryCommand { get; }
@@ -50,8 +48,6 @@ namespace FehDialogExtractor
         private OcrMethod _selectedOcrMethod = OcrMethod.SnippingToolOcr;
         private readonly ObservableCollection<LogItem> _logs = new();
         private readonly FaceRecognitionService _faceRecognitionService = new();
-        private string _htmlToDatabaseTopicUrl = "https://shadows.nintendo.com/ja-JP/topics/231/";
-        private string _htmlToDatabasePath = @"F:\trunk\Websites\fire-emblem.fun\db\fe-shadows.sqlite3";
         private string _captureOutputDirectory = string.Empty;
         private string _faceRecognitionOutputDirectory = string.Empty;
         private int _captureIntervalMilliseconds = 500;
@@ -86,30 +82,6 @@ namespace FehDialogExtractor
                 {
                     _extractedText = value;
                     PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ExtractedText)));
-                }
-            }
-        }
-
-        public string HtmlToDatabaseTopicUrl
-        {
-            get => _htmlToDatabaseTopicUrl;
-            set
-            {
-                if (SetProperty(ref _htmlToDatabaseTopicUrl, value))
-                {
-                    CommandManager.InvalidateRequerySuggested();
-                }
-            }
-        }
-
-        public string HtmlToDatabasePath
-        {
-            get => _htmlToDatabasePath;
-            set
-            {
-                if (SetProperty(ref _htmlToDatabasePath, value))
-                {
-                    CommandManager.InvalidateRequerySuggested();
                 }
             }
         }
@@ -244,18 +216,6 @@ namespace FehDialogExtractor
         {
             get;
             set => _ = SetProperty(ref field, value);
-        }
-
-        public bool IsHtmlToDatabaseRunning
-        {
-            get;
-            set
-            {
-                if (SetProperty(ref field, value))
-                {
-                    CommandManager.InvalidateRequerySuggested();
-                }
-            }
         }
 
         public MainViewModel()
@@ -457,20 +417,6 @@ namespace FehDialogExtractor
                 }
             });
 
-            BrowseHtmlToDatabasePathCommand = new RelayCommand(p =>
-            {
-                var ofd = new OpenFileDialog
-                {
-                    Filter = "SQLite Database|*.sqlite3;*.db;*.sqlite|All Files|*.*",
-                    FileName = HtmlToDatabasePath,
-                };
-
-                if (ofd.ShowDialog() == true)
-                {
-                    HtmlToDatabasePath = ofd.FileName;
-                }
-            });
-
             BrowseCaptureOutputDirectoryCommand = new RelayCommand(p =>
             {
                 var selectedPath = SelectFolder("キャプチャ画像の保存先フォルダを選択してください");
@@ -530,47 +476,6 @@ namespace FehDialogExtractor
                 WriteLog("顔認識完了");
             });
 
-            RunHtmlToDatabaseCommand = new AsyncRelayCommand(async p =>
-            {
-                var topicUrl = HtmlToDatabaseTopicUrl?.Trim() ?? string.Empty;
-                var databasePath = HtmlToDatabasePath?.Trim() ?? string.Empty;
-
-                if (string.IsNullOrWhiteSpace(topicUrl))
-                {
-                    WriteError("topic URL を入力してください。");
-                    return;
-                }
-
-                if (string.IsNullOrWhiteSpace(databasePath))
-                {
-                    WriteError("DB パスを入力してください。");
-                    return;
-                }
-
-                if (!File.Exists(databasePath))
-                {
-                    WriteError($"DB が見つかりません: {databasePath}");
-                    return;
-                }
-
-                IsHtmlToDatabaseRunning = true;
-                try
-                {
-                    WriteLog($"HtmlToDatabase 開始: {topicUrl}");
-                    await Task.Run(() => FeShadowsHtmlToDatabaseImporter.HtmlToDatabase(databasePath, [topicUrl]));
-                    ExtractedText = $"HtmlToDatabase 完了\nURL: {topicUrl}\nDB: {databasePath}";
-                    WriteLog("HtmlToDatabase 完了");
-                }
-                catch (Exception exception)
-                {
-                    WriteError($"HtmlToDatabase 失敗: {exception.Message}");
-                    ExtractedText = $"HtmlToDatabase 失敗\n{exception.Message}";
-                }
-                finally
-                {
-                    IsHtmlToDatabaseRunning = false;
-                }
-            }, p => !IsHtmlToDatabaseRunning);
         }
 
         public void LoadImage(string path)

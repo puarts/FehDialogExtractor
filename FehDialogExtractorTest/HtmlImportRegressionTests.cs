@@ -1,4 +1,4 @@
-using FehDialogExtractor.Sevices;
+using FeShadowsNewsImporter;
 using Microsoft.Data.Sqlite;
 
 namespace FehDialogExtractorTest;

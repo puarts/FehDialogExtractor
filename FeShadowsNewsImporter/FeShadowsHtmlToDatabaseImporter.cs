@@ -6,7 +6,7 @@ using System.Net.Http;
 using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
 
-namespace FehDialogExtractor.Sevices;
+namespace FeShadowsNewsImporter;
 
 public static class FeShadowsHtmlToDatabaseImporter
 {

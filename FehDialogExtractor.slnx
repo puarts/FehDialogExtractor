@@ -2,4 +2,5 @@
   <Project Path="../SnippingToolOcrSharp/SnippingToolOcr/SnippingToolOcr.csproj" Id="63373606-f85c-4463-ad81-334547926a46" />
   <Project Path="FehDialogExtractor/FehDialogExtractor.csproj" />
   <Project Path="FehDialogExtractorTest/FehDialogExtractorTest.csproj" />
+  <Project Path="FeShadowsNewsImporter/FeShadowsNewsImporter.csproj" />
 </Solution>
