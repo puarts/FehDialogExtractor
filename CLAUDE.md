@@ -1,0 +1,82 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+Windows-only WPF tools (.NET 10, `net10.0-windows10.0.22621.0`) that pull text and data out of Fire Emblem Heroes (FEH) videos/images and Fire Emblem Shadows news pages. UI strings, logs, comments, docs and commit messages are in Japanese.
+
+## Commands
+
+Run from the repository root.
+
+```powershell
+dotnet build FehDialogExtractor.slnx
+
+dotnet run --project FehDialogExtractor       # or FehVideoOcr / FeShadowsNewsImporter
+
+dotnet test FehDialogExtractorTest
+
+# One class / one method
+dotnet test FehDialogExtractorTest --filter "FullyQualifiedName~SkillDatabaseTests"
+dotnet test FehDialogExtractorTest --filter "Name=CalculateCorrelation_UsesRequestedSampling"
+
+# Fast, offline tests only (about a second once built)
+dotnet test FehDialogExtractorTest --filter "FullyQualifiedName!~OcrServiceTests&Name!=TestHtmlToDatabase"
+```
+
+There is no separate lint step. The build currently emits many known warnings (NU1603, NU1701, MSB3270, nullable).
+
+### Sibling repository required
+
+The solution and `FehOcr.Common` reference `../SnippingToolOcrSharp/SnippingToolOcr/SnippingToolOcr.csproj`, **outside this repository**: a clone of https://github.com/ksasao/SnippingToolOcrSharp with local uncommitted changes to `Ocr.cs` (throws instead of writing to stderr, and copies the OCR DLLs into the app's base directory). A fresh upstream clone lacks these changes.
+
+The `SnippingToolOcr/` folder in this repository is a copy of that modified source and is not part of the build; `SnippingToolOcrSharp/` here holds only an empty `Ocr.cs`. Editing either has no effect on the apps.
+
+### Tests that depend on the machine
+
+- `OcrServiceTests.SnippingToolOcrTest` compares real OCR output for images in `FehDialogExtractor/Samples` with exact strings, so results vary with the installed Snipping Tool's OCR model. As of 2027-01-01, 9 of its cases fail on the development machine; compare with the results before your change rather than expecting all green.
+- `OcrServiceTests.SnippingToolOcrTest2` reads a hard-coded capture folder under `FehDialogExtractor/bin/Debug`.
+- `OcrServiceTests.AzureVisionOcrTest` needs the git-ignored `FehDialogExtractor/azurevision.json` (`Endpoint`, `ApiKey`). The API call itself is compiled out.
+- `OcrServiceTests.ExtractSampleImage_ReturnsTextOrEmpty` downloads `jpn.traineddata` when it is missing.
+- `HtmlToDatabaseTest` fetches live news pages and compares against a temporary copy of `F:\trunk\Websites\fire-emblem.fun\db\fe-shadows.sqlite3`; it is inconclusive if that file is missing. `HtmlImportRegressionTests` covers the same parser offline through `ImportTopicHtml`.
+
+## Architecture
+
+Three independent apps, split out of what was originally one (`FehDialogExtractor`), plus a shared library:
+
+- **FehDialogExtractor**: general capture, image OCR (selectable engine) and face cropping. MVVM: `MainViewModel` holds commands and settings; `MainWindow.xaml.cs` handles window chrome, zoom and drag-and-drop OCR.
+- **FehVideoOcr**: captures skill-introduction videos, OCRs them, and registers skills in SQLite. Code-behind only, no view model.
+- **FeShadowsNewsImporter**: downloads a Shadows news page and registers disciples and magics in SQLite. Does not use the shared library.
+- **FehOcr.Common**: `OcrService` and `WebCaptureService`, used by the first two apps.
+
+Namespaces do not follow projects: `OcrService` (in `FehOcr.Common`) and `SkillInfoExtractor` / `ExtractedMessage` (in `FehVideoOcr`) live in `FehDialogExtractor.Sevices`. The `Sevices` misspelling is used consistently in folder and namespace names.
+
+### Capture
+
+`WebCaptureService.RunAsync` screenshots a WebView2 at an interval. With correlation enabled it compares 160x90 grayscale thumbnails and saves a frame only after it has stayed stable for at least one comparison and then changed (or capture stopped), giving one image per scene. Settings are passed as `Func<>` so they can change during capture.
+
+### OCR
+
+`OcrService.ExtractTextFromImage` dispatches on `OcrMethod` (Tesseract, WinRT, AzureVision, SnippingToolOcr). SnippingToolOcr is the default in the UI and the only engine used for skill extraction, because it returns line coordinates. It calls `oneocr.dll` from the installed Windows Snipping Tool.
+
+### Skill extraction (FehVideoOcr)
+
+1. `SkillInfoExtractor.ExaminesIsSkillInfoImage` accepts images with 「習得可能スキル」 in the first three lines.
+2. `ExtractSKillInfos` OCRs the image twice: a version with dark pixels blacked out supplies names and descriptions, and the original fills in missing skill types and special (奥義) counts.
+3. `ExtractSkillMessages` groups lines into `ExtractedMessage`s by font height and position (`IsPartOfMessage`).
+4. `ExtractedMessage.ToString()` joins wrapped lines and fixes common misreadings using the tables at the top of that class.
+5. `ExtractSkillInfos` is a state machine over messages that recognises might, range, special count and passive A/B/C icons, including the characters those icons are commonly misread as.
+
+OCR accuracy fixes usually mean adding to these tables and prefix sets; each entry affects every image, so rerun `SnippingToolOcrTest`.
+
+### Databases
+
+Both importers write to an existing database chosen by the user and never create tables. Rows whose name already exists are skipped, not updated. `AddSkillRowsToSqlite3Db` stores `-1` as NULL. The Shadows importer reads the actual columns of `disciples` and `magics` and fills only those that exist.
+
+### User settings
+
+Each OCR app keeps `%LOCALAPPDATA%\<AppName>\user-settings.json`. FehVideoOcr falls back to FehDialogExtractor's file on first run, so keep the shared property names compatible. `SelectedOcrSettingTabIndex` is stored with a +1 offset.
+
+## Project rules (from .github/copilot-instructions.md)
+
+- Name settings types generically and keep them flat, rather than after one feature, so that shared settings can be added later.
+- Test face recognition with the real images in `FehDialogExtractorTest/Resources/FaceRecognitionInputImages`, not generated ones.
