@@ -18,8 +18,25 @@ public sealed record HeroInfo(
     /// <summary>二つ名（「最後の眷属」など）。読み取れなかった場合は空。</summary>
     public string Epithet { get; init; } = "";
 
+    /// <summary>伝承英雄（火・水・地・風）と神階英雄（光・闇・天・理）のシーズン。それ以外の英雄は空。</summary>
+    public string Season { get; init; } = "";
+
+    /// <summary>「伝承」または「神階」。それ以外の英雄は空。</summary>
+    public string SeasonalKind => Season switch
+    {
+        "火" or "水" or "地" or "風" => "伝承",
+        "光" or "闇" or "天" or "理" => "神階",
+        _ => "",
+    };
+
+    /// <summary>DBに登録する名前。伝承英雄と神階英雄以外は、画像だけでは「浴衣」などの接頭辞が分からない。</summary>
+    public string Name => SeasonalKind + PureName;
+
     /// <summary>原作タイトル。判定できなかった場合は空。</summary>
     public IReadOnlyList<string> Origins { get; init; } = [];
+
+    /// <summary>名前を確実に読み取れたかどうか。false の場合はDBに登録しない。</summary>
+    public bool IsNameReliable { get; init; } = true;
 
     /// <summary>補正した内容や、確認が必要な点。</summary>
     public IReadOnlyList<string> Notes { get; init; } = [];
@@ -43,6 +60,9 @@ public static partial class HeroInfoExtractor
 {
     private const double IconScoreThreshold = 0.7;
 
+    // シーズンアイコンはない英雄のほうが多い。ある画像では0.92以上、ない画像では0.7以下になる
+    private const double SeasonScoreThreshold = 0.82;
+
     /// <summary>キャラクター紹介画像でない場合は null を返す。</summary>
     /// <param name="referenceData">指定した場合、登録済みの名前を使ってOCR結果を補正する</param>
     public static HeroInfo? ExtractHeroInfo(
@@ -52,14 +72,16 @@ public static partial class HeroInfoExtractor
         if (!ocr.IsAvailable)
             throw new InvalidOperationException("SnippingToolOcr is not available. Snipping Tool may not be installed.");
 
-        return ExtractHeroInfo(imagePath, ocr.ConvertToText(imagePath), ocr, classifier, referenceData);
+        return ReadImage(imagePath, ocr.ConvertToText(imagePath), ocr, classifier) is { } image
+            ? MergeImages([image], ocr, referenceData)
+            : null;
     }
 
     /// <summary>
-    /// 表示順に並んだ画像から英雄を抽出する。二つ名は紹介画像に載らないため、その直前の画像から読み取る。
-    /// 紹介画像でない画像の Hero は null になる。
+    /// 表示順に並んだ画像から英雄を抽出する。同じ英雄の紹介画像が続く場合は、読み取り結果の多数決で1人にまとめる。
+    /// 二つ名は紹介画像に載らないため、その直前の画像から読み取る。紹介画像でない画像の Hero は null になる。
     /// </summary>
-    public static IEnumerable<(string Path, HeroInfo? Hero)> ExtractHeroInfos(
+    public static IEnumerable<(IReadOnlyList<string> Paths, HeroInfo? Hero)> ExtractHeroInfos(
         IEnumerable<string> imagePaths, HeroIconClassifier classifier, HeroReferenceData? referenceData = null)
     {
         var ocr = new Ocr();
@@ -67,35 +89,109 @@ public static partial class HeroInfoExtractor
             throw new InvalidOperationException("SnippingToolOcr is not available. Snipping Tool may not be installed.");
 
         var tracker = new HeroEpithetTracker();
+        var images = new List<HeroImage>();
+
+        (IReadOnlyList<string>, HeroInfo?) CompleteHero()
+        {
+            var hero = MergeImages(images, ocr, referenceData);
+            var paths = images.Select(x => x.Path).ToList();
+            images.Clear();
+            return (paths, hero with { Epithet = tracker.GetEpithet(hero.PureName) });
+        }
+
         foreach (var path in imagePaths)
         {
             var lines = ocr.ConvertToText(path);
-            var hero = ExtractHeroInfo(path, lines, ocr, classifier, referenceData);
-            if (hero is null)
+            var image = ReadImage(path, lines, ocr, classifier);
+            if (images.Count > 0 && (image is null || !IsSameHero(images, image)))
+                yield return CompleteHero();
+            if (image is null)
+            {
                 tracker.AddOtherImage(HeroEpithetReader.Read(path, lines, ocr));
+                yield return ([path], null);
+            }
             else
-                hero = hero with { Epithet = tracker.GetEpithet(hero.PureName) };
-            yield return (path, hero);
+            {
+                images.Add(image);
+            }
         }
+        if (images.Count > 0)
+            yield return CompleteHero();
     }
 
-    private static HeroInfo? ExtractHeroInfo(
-        string imagePath, IReadOnlyList<Line> lines, Ocr ocr, HeroIconClassifier classifier, HeroReferenceData? referenceData)
+    /// <summary>1枚の紹介画像から読み取った、補正前の情報。</summary>
+    internal sealed record HeroImage(
+        string Path,
+        IReadOnlyList<Line> Lines,
+        RectangleF NameBounds,
+        IReadOnlyList<string> Names,
+        IReadOnlyList<string> Cvs,
+        IReadOnlyList<string> Illustrators,
+        IconMatch Weapon,
+        IconMatch Move,
+        IconMatch Season);
+
+    private static HeroImage? ReadImage(string path, IReadOnlyList<Line> lines, Ocr ocr, HeroIconClassifier classifier)
     {
         if (ParseLines(lines) is not var (hero, nameBounds))
             return null;
 
-        var (weapon, move) = classifier.Classify(imagePath, nameBounds);
-        Console.WriteLine($"{hero.PureName}: {weapon}, {move}");
-        hero = hero with
-        {
-            WeaponType = weapon.Score >= IconScoreThreshold ? weapon.Type : "",
-            MoveType = move.Score >= IconScoreThreshold ? move.Type : "",
-            Origins = HeroOriginDetector.Detect(
-                imagePath, lines, nameBounds, ocr, referenceData?.GetOrigins(hero.PureName) ?? []),
-        };
-        return referenceData?.Correct(hero) ?? hero;
+        var cvBounds = GetBounds(lines.First(x => CvRegex().IsMatch(x.Text)));
+        var (weapon, move) = classifier.Classify(path, nameBounds);
+        var season = classifier.ClassifySeason(path, nameBounds);
+        Console.WriteLine($"{hero.PureName}: {weapon}, {move}, {season}");
+        return new HeroImage(path, lines, nameBounds, [hero.PureName, .. HeroNameReader.Read(path, cvBounds, ocr)],
+            hero.Cvs, hero.Illustrators, weapon, move, season);
     }
+
+    /// <summary>
+    /// 直前の紹介画像と同じ英雄かどうかを返す。名前は読み間違えやすいので、声優とイラストレーターが同じことを条件にし、
+    /// 名前かアイコンのどちらかが合えば同じとみなす。
+    /// </summary>
+    internal static bool IsSameHero(IReadOnlyList<HeroImage> images, HeroImage image) => images.Any(x =>
+        IsSimilarText(string.Concat(x.Cvs), string.Concat(image.Cvs))
+        && IsSimilarText(string.Concat(x.Illustrators), string.Concat(image.Illustrators))
+        && (x.Names.Intersect(image.Names).Any() || (x.Weapon.Type == image.Weapon.Type && x.Move.Type == image.Move.Type)));
+
+    private static HeroInfo MergeImages(IReadOnlyList<HeroImage> images, Ocr ocr, HeroReferenceData? referenceData)
+    {
+        var names = images.SelectMany(x => x.Names).ToList();
+        var (name, nameCount) = HeroNameReader.Vote(names, x => referenceData?.IsKnownCharacter(x) ?? false);
+        var origins = images
+            .Select(x => HeroOriginDetector.Detect(x.Path, x.Lines, x.NameBounds, ocr, referenceData?.GetOrigins(name) ?? []))
+            .Where(x => x.Count > 0);
+        var hero = new HeroInfo(
+            name,
+            VoteNames(images.Select(x => x.Illustrators), x => referenceData?.IsKnownIllustrator(x) ?? false),
+            VoteNames(images.Select(x => x.Cvs), x => referenceData?.IsKnownVoiceActor(x) ?? false),
+            GetBestType(images.Select(x => x.Weapon), IconScoreThreshold),
+            GetBestType(images.Select(x => x.Move), IconScoreThreshold))
+        {
+            Season = GetBestType(images.Select(x => x.Season), SeasonScoreThreshold),
+            Origins = VoteNames(origins, _ => false),
+        };
+        hero = referenceData?.Correct(hero) ?? hero;
+
+        // 未登録の新キャラもいるので、原作キャラDBになくても、同じ名前が2回以上読まれていれば正しいとみなす
+        if (nameCount >= 2 || referenceData?.IsKnownCharacter(hero.PureName) == true)
+            return hero;
+        return hero with
+        {
+            IsNameReliable = false,
+            Notes = [.. hero.Notes, $"名前: 読み取り結果が一致しません（{string.Join("、", names.Distinct())}）"],
+        };
+    }
+
+    /// <summary>最も多く読まれた組み合わせを返す。登録済みの名前だけでできているものを優先する。</summary>
+    private static IReadOnlyList<string> VoteNames(IEnumerable<IReadOnlyList<string>> candidates, Func<string, bool> isKnown) =>
+        candidates
+            .GroupBy(x => string.Join('|', x))
+            .OrderByDescending(x => x.First().All(isKnown))
+            .ThenByDescending(x => x.Count())
+            .FirstOrDefault()?.First() ?? [];
+
+    private static string GetBestType(IEnumerable<IconMatch> matches, double threshold) =>
+        matches.MaxBy(x => x.Score) is { } best && best.Score >= threshold ? best.Type : "";
 
     /// <summary>OCR結果から名前・CV・イラストレーターを取り出す。揃わない場合は null を返す。</summary>
     internal static (HeroInfo Hero, RectangleF NameBounds)? ParseLines(IReadOnlyList<Line> lines)
@@ -105,14 +201,8 @@ public static partial class HeroInfoExtractor
         if (cvLine is null || illustratorLine is null)
             return null;
 
-        // 名前はCVのすぐ上に、CVより大きな文字で表示される
         var cvBounds = GetBounds(cvLine);
-        var nameLine = lines
-            .Where(x => GetBounds(x) is var bounds
-                && bounds.Bottom <= cvBounds.Top
-                && bounds.Height > cvBounds.Height * 1.2f
-                && !string.IsNullOrWhiteSpace(x.Text))
-            .MaxBy(x => GetBounds(x).Bottom);
+        var nameLine = HeroNameReader.FindNameLine(lines, cvBounds.Top, cvBounds.Height);
         if (nameLine is null)
             return null;
 
@@ -169,12 +259,15 @@ public static partial class HeroInfoExtractor
 
     /// <summary>
     /// 英雄を heroes テーブルに追加する。登録済みの場合は何もせず false を返す。
-    /// 画像には「浴衣」などを含む正式な名前がないため、name には認識した名前を仮に入れる。
+    /// 伝承英雄と神階英雄の name は「伝承○○」「神階○○」とする。
+    /// それ以外は画像に「浴衣」などを含む正式な名前がないため、認識した名前を仮に入れる。
     /// </summary>
     public static bool AddHeroToSqlite3Db(HeroInfo hero, string dbPath)
     {
         if (hero.WeaponType == "" || hero.MoveType == "")
             throw new ArgumentException($"武器種または移動タイプが未判定です: {hero.PureName}", nameof(hero));
+        if (!hero.IsNameReliable)
+            throw new ArgumentException($"名前を確実に読み取れていません: {hero.PureName}", nameof(hero));
 
         using var connection = new SqliteConnection($"Data Source={dbPath};Mode=ReadWrite");
         connection.Open();
@@ -183,10 +276,10 @@ public static partial class HeroInfoExtractor
 
         using var command = connection.CreateCommand();
         command.CommandText = """
-            INSERT INTO heroes (name, pure_name, epithet, illustrator, cv, weapon_type, move_type, type, origin)
-            VALUES (@name, @pureName, @epithet, @illustrator, @cv, @weaponType, @moveType, @type, @origin)
+            INSERT INTO heroes (name, pure_name, epithet, illustrator, cv, weapon_type, move_type, type, origin, special_type, how_to_get)
+            VALUES (@name, @pureName, @epithet, @illustrator, @cv, @weaponType, @moveType, @type, @origin, @specialType, @howToGet)
             """;
-        command.Parameters.AddWithValue("@name", hero.PureName);
+        command.Parameters.AddWithValue("@name", hero.Name);
         command.Parameters.AddWithValue("@pureName", ToDbList([hero.PureName]));
         command.Parameters.AddWithValue("@epithet", hero.Epithet == "" ? DBNull.Value : hero.Epithet);
         command.Parameters.AddWithValue("@illustrator", ToDbList(hero.Illustrators));
@@ -195,6 +288,8 @@ public static partial class HeroInfoExtractor
         command.Parameters.AddWithValue("@moveType", hero.MoveType);
         command.Parameters.AddWithValue("@type", hero.Color);
         command.Parameters.AddWithValue("@origin", string.Join('|', hero.Origins));
+        command.Parameters.AddWithValue("@specialType", hero.Season == "" ? DBNull.Value : ToDbList([hero.SeasonalKind + hero.Season]));
+        command.Parameters.AddWithValue("@howToGet", hero.Season == "" ? DBNull.Value : hero.SeasonalKind + "英雄ガチャ");
         return command.ExecuteNonQuery() > 0;
     }
 
@@ -211,7 +306,7 @@ public static partial class HeroInfoExtractor
         return heroes.FirstOrDefault(x => NormalizeEpithet(x.Epithet) == epithet)
             // 「神竜の王子」と「神竜の王女」のように1文字違いの別人もいるので、似ているだけの場合はイラストレーターも確かめる
             ?? heroes.FirstOrDefault(x => HasSameIllustrator(x, hero)
-                && (x.Epithet == "" || IsSimilarEpithet(NormalizeEpithet(x.Epithet), epithet)));
+                && (x.Epithet == "" || IsSimilarText(NormalizeEpithet(x.Epithet), epithet)));
     }
 
     // 2人目以降は後から追加された神装のイラストレーターで、紹介画像には載らないため、1人目だけを比べる
@@ -219,7 +314,7 @@ public static partial class HeroInfoExtractor
         HeroReferenceData.NormalizeText(registered.Illustrator) == HeroReferenceData.NormalizeText(hero.Illustrators[0]);
 
     // 読み間違えても多くの文字は合うので、半分以上が一致すれば同じとみなす
-    private static bool IsSimilarEpithet(string a, string b) =>
+    private static bool IsSimilarText(string a, string b) =>
         HeroReferenceData.GetEditDistance(a, b) * 2 <= Math.Min(a.Length, b.Length);
 
     private static string NormalizeEpithet(string epithet) =>
@@ -252,7 +347,7 @@ public static partial class HeroInfoExtractor
         WithRegex().Split(text).Select(Normalize).Where(x => x != "").ToList();
 
     // OCRが日本語の文字間に入れる空白だけを取り除き、「Daisuke Izuka」のような空白は残す
-    private static string Normalize(string text) => JapaneseSpaceRegex().Replace(text, "").Trim();
+    internal static string Normalize(string text) => JapaneseSpaceRegex().Replace(text, "").Trim();
 
     internal static RectangleF GetBounds(Line line)
     {

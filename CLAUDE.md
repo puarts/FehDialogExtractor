@@ -76,7 +76,13 @@ OCR accuracy fixes usually mean adding to these tables and prefix sets; each ent
 
 ### Hero extraction (FehVideoOcr)
 
-`HeroInfoExtractor` finds the `CV:` and `イラスト:` lines by OCR and takes the larger line just above `CV:` as the name; images missing any of these are not hero images. `HeroIconClassifier` then searches the area right of the name for weapon and move icons, using masked multi-scale template matching (Emgu.CV) against `FehVideoOcr/Resources/*Icons`. Sizes are normalized by the height of the name text because capture and icon sizes are unrelated.
+`HeroInfoExtractor` finds the `CV:` and `イラスト:` lines by OCR and takes the larger line just above `CV:` as the name; images missing any of these are not hero images. The gold lettering is misread even on clean images (カミラ → カビンー), so `HeroNameReader` re-reads enlarged crops and votes, preferring names in the reference data.
+
+Capture often saves the same hero several times because only the background colour changes. `ExtractHeroInfos` merges consecutive hero images with the same staff into one result, voting on text and taking the best-scoring icons. A name that is neither known nor read at least twice sets `IsNameReliable` to false, and such heroes are never registered.
+
+`HeroIconClassifier` searches the area right of the name for weapon and move icons, using masked multi-scale template matching (Emgu.CV) against `FehVideoOcr/Resources/*Icons`. Sizes are normalized by the height of the name text because capture and icon sizes are unrelated.
+
+Legendary (伝承) and mythic (神階) heroes have a season icon at the top right. `ClassifySeason` matches only the centre of the icon, because the rim colour varies between heroes and another icon overlaps it, and uses a stricter threshold since most heroes have no such icon. The season sets `name` (`伝承○○` / `神階○○`), `special_type` (`|伝承風|`; 大地 is written 地) and `how_to_get`.
 
 The epithet (二つ名, `epithet` column) is not on the hero image but on the image shown just before it. `ExtractHeroInfos` therefore needs images in display order: `HeroEpithetReader` recognises the slanted one- or two-line text by angle and position and votes over several crops, and `HeroEpithetTracker` links it to the following hero, or to none if too many other images lie between.
 
@@ -84,7 +90,7 @@ The epithet (二つ名, `epithet` column) is not on the hero image but on the im
 
 `HeroReferenceData` corrects OCR results using `feh-staff.sqlite3` and `feh-original_heroes.sqlite3` in the same folder as the target database; both are optional. New staff may be unregistered, so a name is only replaced when exactly one registered name is close enough, and staff names under 4 characters are never replaced (近藤唯 and 近藤隆 are different people). Anything else becomes an entry in `HeroInfo.Notes`. `series` and `origin` spell some titles differently (外伝 → Echoes).
 
-`pure_name`, `illustrator` and `cv` are stored as `|a|b|`. `name` gets the recognised name as a placeholder because the image does not show the full one. The colour goes in the `type` column and is derived from `weapon_type`. `origin` is `a|b` without outer bars. Duplicates are detected by `pure_name` (with or without 男/女), `weapon_type`, `move_type` and `epithet`, which together are unique; the first three alone are shared by over 100 groups of alternate versions. The first illustrator is only a fallback, for when an epithet is missing or merely similar (possibly misread); later illustrators drew resplendent costumes and are ignored. Enemy-only rows, named `…(敵)`, are never matched.
+`pure_name`, `illustrator` and `cv` are stored as `|a|b|`. For other heroes `name` gets the recognised name as a placeholder because the image does not show the full one. The colour goes in the `type` column and is derived from `weapon_type`. `origin` is `a|b` without outer bars. Duplicates are detected by `pure_name` (with or without 男/女), `weapon_type`, `move_type` and `epithet`, which together are unique; the first three alone are shared by over 100 groups of alternate versions. The first illustrator is only a fallback, for when an epithet is missing or merely similar (possibly misread); later illustrators drew resplendent costumes and are ignored. Enemy-only rows, named `…(敵)`, are never matched.
 
 ### Databases
 

@@ -175,6 +175,93 @@ public class HeroInfoExtractorTests
         Assert.IsGreaterThan(1000, count);
     }
 
+    /// <summary>背景の色が変わるだけで複数枚保存され、1枚だけ読むと「カビンー」「은 8」などになる画像。</summary>
+    [TestMethod]
+    [DataRow("camilla", "カミラ", "緑魔", "飛行", "水")]
+    [DataRow("edelgard", "エーデルガルト", "斧", "重装", "火")]
+    public void ExtractHeroInfos_MergesImagesOfSameHero(string prefix, string name, string weaponType, string moveType, string season)
+    {
+        var paths = Directory.GetFiles(Path.Combine(s_resourceDirectory, "SameHeroImages"), prefix + "*.png")
+            .Order(StringComparer.Ordinal).ToList();
+        Assert.IsGreaterThan(1, paths.Count);
+        using var classifier = new HeroIconClassifier();
+
+        var (usedPaths, hero) = HeroInfoExtractor.ExtractHeroInfos(paths, classifier).Single();
+
+        CollectionAssert.AreEqual(paths, usedPaths.ToList());
+        Assert.IsNotNull(hero);
+        Assert.AreEqual(name, hero.PureName);
+        Assert.IsTrue(hero.IsNameReliable);
+        Assert.AreEqual(weaponType, hero.WeaponType);
+        Assert.AreEqual(moveType, hero.MoveType);
+        Assert.AreEqual(season, hero.Season);
+    }
+
+    [TestMethod]
+    [DataRow("カビンー|カビラ|カミラ", "カミラ", "カミラ", 1)]
+    [DataRow("カビンー|カビラ", "カミラ", "カビンー", 1)]
+    [DataRow("口キ|口キ|ロキ", "ロキ", "ロキ", 1)]
+    [DataRow("ヘイズルーン|ヘイズルーン|ヘイズ", "ヘイズ", "ヘイズルーン", 2)]
+    [DataRow("アイク計|アイク|アイク", "", "アイク", 2)]
+    public void HeroNameReader_VotesForKnownNames(string candidates, string knownName, string expected, int expectedCount)
+    {
+        Assert.AreEqual((expected, expectedCount), HeroNameReader.Vote(candidates.Split('|'), x => x == knownName));
+    }
+
+    [TestMethod]
+    [DataRow("カミラ", "声優A", "絵師A", "緑魔", true)]
+    [DataRow("カビンー", "声優A", "絵師A", "緑魔", true)]
+    [DataRow("カミラ", "声優A", "絵師A", "無魔", true)]
+    [DataRow("カビンー", "声優A", "絵師A", "無魔", false)]
+    [DataRow("カミラ", "声優A", "別の人", "緑魔", false)]
+    [DataRow("カミラ", "ほかの人", "絵師A", "緑魔", false)]
+    public void IsSameHero_RequiresSameStaff(string name, string cv, string illustrator, string weaponType, bool expected)
+    {
+        static HeroInfoExtractor.HeroImage Create(string name, string cv, string illustrator, string weaponType) =>
+            new("", [], default, [name], [cv], [illustrator], new IconMatch(weaponType, 1), new IconMatch("飛行", 1), new IconMatch("", 0));
+        Assert.AreEqual(expected, HeroInfoExtractor.IsSameHero(
+            [Create("カミラ", "声優A", "絵師A", "緑魔")], Create(name, cv, illustrator, weaponType)));
+    }
+
+    [TestMethod]
+    public void AddHeroToSqlite3Db_RejectsUnreliableName()
+    {
+        var hero = new HeroInfo("カビンー", ["絵師"], ["声優"], "緑魔", "飛行") { IsNameReliable = false };
+        Assert.ThrowsExactly<ArgumentException>(() => HeroInfoExtractor.AddHeroToSqlite3Db(hero, "unused.sqlite3"));
+    }
+
+    [TestMethod]
+    [DataRow("風", "伝承レア", "|伝承風|", "伝承英雄ガチャ")]
+    [DataRow("理", "神階レア", "|神階理|", "神階英雄ガチャ")]
+    [DataRow("", "レア", null, null)]
+    public void AddHeroToSqlite3Db_StoresSeason(string season, string name, string? specialType, string? howToGet)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"feh-hero-test-{Guid.NewGuid():N}.sqlite3");
+        try
+        {
+            File.Copy(Path.Combine(s_resourceDirectory, "feh-heroes.sqlite3"), path);
+            var hero = new HeroInfo("レア", ["絵師"], ["声優"], "青竜", "歩行") { Epithet = "新しい二つ名", Season = season };
+            Assert.IsTrue(HeroInfoExtractor.AddHeroToSqlite3Db(hero, path));
+            Assert.IsFalse(HeroInfoExtractor.AddHeroToSqlite3Db(hero, path));
+
+            using var connection = new SqliteConnection($"Data Source={path};Mode=ReadOnly");
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT name, pure_name, special_type, how_to_get FROM heroes ORDER BY id DESC LIMIT 1";
+            using var reader = command.ExecuteReader();
+            Assert.IsTrue(reader.Read());
+            Assert.AreEqual(name, reader.GetString(0));
+            Assert.AreEqual("|レア|", reader.GetString(1));
+            Assert.AreEqual(specialType, reader.IsDBNull(2) ? null : reader.GetString(2));
+            Assert.AreEqual(howToGet, reader.IsDBNull(3) ? null : reader.GetString(3));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
     [TestMethod]
     public void AddHeroToSqlite3Db_StoresEpithet()
     {

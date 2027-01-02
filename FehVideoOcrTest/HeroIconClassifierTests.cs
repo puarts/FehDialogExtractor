@@ -7,6 +7,25 @@ namespace FehVideoOcrTest;
 [TestClass]
 public class HeroIconClassifierTests
 {
+    /// <summary>紹介画像（1080x1920）の右上 320x260 だけを切り出した画像で、8種類のシーズンを見分けられることを確認する。</summary>
+    [TestMethod]
+    [DataRow("Fire", 1219f, 149f, "火")]
+    [DataRow("Water", 1213f, 174f, "水")]
+    [DataRow("Earth", 1233f, 135f, "地")]
+    [DataRow("Wind", 1225f, 162f, "風")]
+    [DataRow("Light", 1213f, 173f, "光")]
+    [DataRow("Dark", 1234f, 131f, "闇")]
+    [DataRow("Astra", 1200f, 191f, "天")]
+    [DataRow("Anima", 1213f, 157f, "理")]
+    public void ClassifySeason_RecognizesRealIcons(string fileName, float nameTop, float nameHeight, string expected)
+    {
+        var path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../Resources/SeasonImages", fileName + ".png"));
+        using var classifier = new HeroIconClassifier();
+        var result = classifier.ClassifySeason(path, new RectangleF(-400, nameTop, 400, nameHeight));
+        Assert.AreEqual(expected, result.Type);
+        Assert.IsGreaterThan(0.9, result.Score);
+    }
+
     /// <summary>
     /// 実際のキャプチャ画像のアイコンを差し替え、全種類のアイコンを取り違えないことを確認する。
     /// </summary>

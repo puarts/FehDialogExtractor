@@ -14,15 +14,14 @@ public class HeroEpithetTests
         using var classifier = new HeroIconClassifier();
         var heroes = HeroInfoExtractor.ExtractHeroInfos(Directory.GetFiles(directory).Order(StringComparer.Ordinal), classifier)
             .Where(x => x.Hero != null)
-            .Select(x => $"{Path.GetFileName(x.Path)} {x.Hero!.Epithet} {x.Hero.WeaponType} {x.Hero.MoveType}")
+            .Select(x => $"{string.Join("+", x.Paths.Select(Path.GetFileName))} {x.Hero!.Epithet} {x.Hero.WeaponType} {x.Hero.MoveType} {(x.Hero.Season == "" ? "" : x.Hero.Name)} {x.Hero.Season}".TrimEnd())
             .ToArray();
 
         CollectionAssert.AreEqual(new[]
         {
             "02-hero.png 全力疾走の傭兵 剣 歩行",
             "04-hero.png ぴかぴか妹王女 斧 歩行", // 2行に分かれている
-            "06-hero.png 最後の眷属 青竜 歩行",
-            "07-hero.png 最後の眷属 青竜 歩行",
+            "06-hero.png+07-hero.png 最後の眷属 青竜 歩行 伝承レア 風",
         }, heroes);
     }
 

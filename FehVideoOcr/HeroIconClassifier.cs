@@ -2,6 +2,7 @@ using System.Drawing;
 using System.IO;
 using Emgu.CV;
 using Emgu.CV.CvEnum;
+using Emgu.CV.Structure;
 
 namespace FehVideoOcr;
 
@@ -13,13 +14,19 @@ public sealed record IconMatch(string Type, double Score);
 /// </summary>
 public sealed class HeroIconClassifier : IDisposable
 {
-    // 文字の高さがこのサイズになるように探索範囲を拡縮し、キャプチャ解像度の違いを吸収する
-    private const double NormalizedNameHeight = 48;
+    // 文字の高さがこのサイズになるように探索範囲を拡縮し、キャプチャ解像度の違いを吸収する。
+    // 小さくすると、1ピクセル未満のずれで相関が下がり、色だけが違うアイコンを取り違えやすくなる
+    private const double NormalizedNameHeight = 72;
 
     // 文字の高さに対するアイコン画像の高さの比。実測は約0.55だが、名前の長さや文字種で変わるため幅を持たせる
     private const double MinIconScale = 0.3;
     private const double MaxIconScale = 1.0;
     private const double IconScaleStep = 0.025;
+
+    // シーズンアイコンは縁の色が英雄によって違い、右上に別のアイコンも重なるので、中央だけを比べる
+    private const double MinSeasonIconScale = 0.45;
+    private const double MaxSeasonIconScale = 1.1;
+    private const double SeasonIconInnerRatio = 0.6;
 
     private static readonly Dictionary<string, string> s_moveTypes = new()
     {
@@ -58,8 +65,22 @@ public sealed class HeroIconClassifier : IDisposable
         ["Gray_Dagger"] = "暗器",
     };
 
+    // 大地のシーズンは、DBでは「地」と書く
+    private static readonly Dictionary<string, string> s_seasons = new()
+    {
+        ["Season_Fire_L"] = "火",
+        ["Season_Water_L"] = "水",
+        ["Season_Earth_L"] = "地",
+        ["Season_Wind_L"] = "風",
+        ["Season_Light_L"] = "光",
+        ["Season_Dark_L"] = "闇",
+        ["Season_Astra_L"] = "天",
+        ["Season_Anima_L"] = "理",
+    };
+
     private readonly List<IconTemplate> _weaponIcons = [];
     private readonly List<IconTemplate> _moveIcons = [];
+    private readonly List<IconTemplate> _seasonIcons = [];
 
     public HeroIconClassifier()
     {
@@ -68,6 +89,8 @@ public sealed class HeroIconClassifier : IDisposable
         {
             LoadIcons(_weaponIcons, Path.Combine(directory, "WeaponTypeIcons"), s_weaponTypes);
             LoadIcons(_moveIcons, Path.Combine(directory, "MoveTypeIcons"), s_moveTypes);
+            LoadIcons(_seasonIcons, Path.Combine(directory, "SeasonIcons"), s_seasons,
+                MinSeasonIconScale, MaxSeasonIconScale, SeasonIconInnerRatio);
         }
         catch
         {
@@ -80,28 +103,45 @@ public sealed class HeroIconClassifier : IDisposable
     /// <param name="nameBounds">画像内のキャラクター名の範囲</param>
     public (IconMatch Weapon, IconMatch Move) Classify(string imagePath, RectangleF nameBounds)
     {
-        using var image = LoadImage(imagePath, ImreadModes.ColorBgr);
         var height = nameBounds.Height;
-        var region = Rectangle.Round(RectangleF.FromLTRB(
+        using var region = LoadNormalizedRegion(imagePath, nameBounds, RectangleF.FromLTRB(
             // OCRがアイコンまで名前の一部として読むことがあるので、名前の末尾も含めて探す
             nameBounds.Right - height * 1.3f,
             nameBounds.Top - height * 0.6f,
             nameBounds.Right + height * 2f,
             nameBounds.Bottom + height * 0.8f));
-        region.Intersect(new Rectangle(Point.Empty, image.Size));
+        return region is null
+            ? (new IconMatch("", 0), new IconMatch("", 0))
+            : (FindBest(region, _weaponIcons), FindBest(region, _moveIcons));
+    }
+
+    /// <summary>画像の右上にある、伝承英雄・神階英雄のシーズンアイコンを探す。</summary>
+    public IconMatch ClassifySeason(string imagePath, RectangleF nameBounds)
+    {
+        using var region = LoadNormalizedRegion(imagePath, nameBounds, RectangleF.FromLTRB(
+            nameBounds.X + nameBounds.Width / 2, 0, float.MaxValue, nameBounds.Top * 0.35f));
+        return region is null ? new IconMatch("", 0) : FindBest(region, _seasonIcons);
+    }
+
+    /// <summary>指定した範囲を切り出し、キャラクター名の高さが一定になるように拡大・縮小する。範囲が画像の外なら null を返す。</summary>
+    private static Mat? LoadNormalizedRegion(string imagePath, RectangleF nameBounds, RectangleF area)
+    {
+        using var image = LoadImage(imagePath, ImreadModes.ColorBgr);
+        area.Intersect(new RectangleF(PointF.Empty, image.Size));
+        var region = Rectangle.Round(area);
         if (region.Width <= 0 || region.Height <= 0)
-            return (new IconMatch("", 0), new IconMatch("", 0));
+            return null;
 
         using var cropped = new Mat(image, region);
-        using var normalized = new Mat();
-        var scale = NormalizedNameHeight / height;
+        var normalized = new Mat();
+        var scale = NormalizedNameHeight / nameBounds.Height;
         CvInvoke.Resize(cropped, normalized, Size.Empty, scale, scale, scale < 1 ? Inter.Area : Inter.Cubic);
-        return (FindBest(normalized, _weaponIcons), FindBest(normalized, _moveIcons));
+        return normalized;
     }
 
     public void Dispose()
     {
-        foreach (var icon in _weaponIcons.Concat(_moveIcons))
+        foreach (var icon in _weaponIcons.Concat(_moveIcons).Concat(_seasonIcons))
             icon.Dispose();
     }
 
@@ -127,10 +167,11 @@ public sealed class HeroIconClassifier : IDisposable
         return best;
     }
 
-    private static void LoadIcons(List<IconTemplate> icons, string directory, Dictionary<string, string> types)
+    private static void LoadIcons(List<IconTemplate> icons, string directory, Dictionary<string, string> types,
+        double minScale = MinIconScale, double maxScale = MaxIconScale, double innerRatio = 1)
     {
         foreach (var (fileName, type) in types)
-            icons.Add(new IconTemplate(type, Path.Combine(directory, fileName + ".png")));
+            icons.Add(new IconTemplate(type, Path.Combine(directory, fileName + ".png"), minScale, maxScale, innerRatio));
     }
 
     // CvInvoke.Imread は日本語を含むパスを開けないことがあるため、バイト列から読み込む
@@ -149,7 +190,8 @@ public sealed class HeroIconClassifier : IDisposable
         public string Type { get; }
         public List<(Mat Image, Mat Mask)> Scaled { get; } = [];
 
-        public IconTemplate(string type, string path)
+        /// <param name="innerRatio">1未満の場合、この割合の半径の円の内側だけを照合に使う</param>
+        public IconTemplate(string type, string path, double minScale, double maxScale, double innerRatio)
         {
             Type = type;
             using var source = LoadImage(path, ImreadModes.Unchanged);
@@ -157,7 +199,15 @@ public sealed class HeroIconClassifier : IDisposable
             using var alpha = new Mat();
             CvInvoke.CvtColor(source, color, ColorConversion.Bgra2Bgr);
             CvInvoke.ExtractChannel(source, alpha, 3);
-            for (var ratio = MinIconScale; ratio <= MaxIconScale; ratio += IconScaleStep)
+            if (innerRatio < 1)
+            {
+                using var inner = new Mat(alpha.Size, DepthType.Cv8U, 1);
+                inner.SetTo(new MCvScalar(0));
+                CvInvoke.Circle(inner, new Point(alpha.Width / 2, alpha.Height / 2),
+                    (int)(alpha.Width / 2 * innerRatio), new MCvScalar(255), -1);
+                CvInvoke.BitwiseAnd(alpha, inner, alpha);
+            }
+            for (var ratio = minScale; ratio <= maxScale; ratio += IconScaleStep)
             {
                 var scale = NormalizedNameHeight * ratio / source.Height;
                 var image = new Mat();

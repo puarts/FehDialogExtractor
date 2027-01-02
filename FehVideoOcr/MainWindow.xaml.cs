@@ -248,9 +248,9 @@ public partial class MainWindow : Window
                 var referenceData = HeroReferenceData.Load(referenceDirectory);
                 // 二つ名は直前の画像から読み取るので、表示順（ファイル名の順）に処理する
                 var paths = Directory.GetFiles(folder, "*.png").Order(StringComparer.OrdinalIgnoreCase);
-                foreach (var (path, extracted) in HeroInfoExtractor.ExtractHeroInfos(paths, classifier, referenceData))
+                foreach (var (imagePaths, extracted) in HeroInfoExtractor.ExtractHeroInfos(paths, classifier, referenceData))
                 {
-                    progress.Report($"処理しました: {path}");
+                    progress.Report($"処理しました: {string.Join("、", imagePaths)}");
                     var hero = extracted;
                     if (hero == null)
                     {
@@ -269,6 +269,8 @@ public partial class MainWindow : Window
                     string status;
                     if (hero.WeaponType == "" || hero.MoveType == "")
                         status = "未登録（アイコンを判定できませんでした）";
+                    else if (!hero.IsNameReliable)
+                        status = "未登録（名前を確実に読み取れませんでした）";
                     else if (HeroInfoExtractor.AddHeroToSqlite3Db(hero, databasePath))
                     {
                         status = "登録";
@@ -282,10 +284,12 @@ public partial class MainWindow : Window
                         if (registered != null && hero.Epithet != "" && registered.Epithet != hero.Epithet)
                             notes.Add($"二つ名: 登録済みの表記は「{registered.Epithet}」");
                     }
-                    progress.Report($"{hero.PureName}: {status}");
+                    progress.Report($"{hero.Name}: {status}");
                     results.Add(string.Join(Environment.NewLine, (string[])[
-                        $"{hero.PureName}: {status}",
+                        $"{hero.Name}: {status}",
+                        $"画像: {string.Join("、", imagePaths.Select(Path.GetFileName))}",
                         $"二つ名: {hero.Epithet}",
+                        $"シーズン: {hero.SeasonalKind}{hero.Season}",
                         $"出典: {string.Join("、", hero.Origins)}",
                         $"属性: {hero.Color}",
                         $"武器種: {hero.WeaponType}",

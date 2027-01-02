@@ -48,6 +48,12 @@ public sealed class HeroReferenceData
         return main.Count > 0 ? main : character.Origins;
     }
 
+    public bool IsKnownCharacter(string pureName) => _characters.ContainsKey(NormalizeName(pureName));
+
+    public bool IsKnownVoiceActor(string name) => _voiceActors.ContainsKey(NormalizeText(name));
+
+    public bool IsKnownIllustrator(string name) => _illustrators.ContainsKey(NormalizeText(name));
+
     public HeroInfo Correct(HeroInfo hero)
     {
         var notes = new List<string>(hero.Notes);
