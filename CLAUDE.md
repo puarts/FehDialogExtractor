@@ -13,14 +13,14 @@ dotnet build FehDialogExtractor.slnx
 
 dotnet run --project FehDialogExtractor       # or FehVideoOcr / FeShadowsNewsImporter
 
-dotnet test FehDialogExtractorTest
+dotnet test FehDialogExtractor.slnx    # or one project: FehDialogExtractorTest / FehOcr.CommonTest / FehVideoOcrTest / FeShadowsNewsImporterTest
 
 # One class / one method
-dotnet test FehDialogExtractorTest --filter "FullyQualifiedName~SkillDatabaseTests"
-dotnet test FehDialogExtractorTest --filter "Name=CalculateCorrelation_UsesRequestedSampling"
+dotnet test FehVideoOcrTest --filter "FullyQualifiedName~SkillDatabaseTests"
+dotnet test FehOcr.CommonTest --filter "Name=CalculateCorrelation_UsesRequestedSampling"
 
-# Fast, offline tests only (about a second once built)
-dotnet test FehDialogExtractorTest --filter "FullyQualifiedName!~OcrServiceTests&Name!=TestHtmlToDatabase"
+# Fast, offline tests only
+dotnet test FehDialogExtractor.slnx --filter "FullyQualifiedName!~OcrServiceTests&FullyQualifiedName!~ApplicationOcrTests&Name!=TestHtmlToDatabase"
 ```
 
 There is no separate lint step. The build currently emits many known warnings (NU1603, NU1701, MSB3270, nullable).
@@ -33,10 +33,11 @@ The `SnippingToolOcr/` folder in this repository is a copy of that modified sour
 
 ### Tests that depend on the machine
 
-- `OcrServiceTests.SnippingToolOcrTest` compares real OCR output for images in `FehDialogExtractor/Samples` with exact strings, so results vary with the installed Snipping Tool's OCR model. As of 2027-01-01, 9 of its cases fail on the development machine; compare with the results before your change rather than expecting all green.
-- `OcrServiceTests.SnippingToolOcrTest2` reads a hard-coded capture folder under `FehDialogExtractor/bin/Debug`.
-- `OcrServiceTests.AzureVisionOcrTest` needs the git-ignored `FehDialogExtractor/azurevision.json` (`Endpoint`, `ApiKey`). The API call itself is compiled out.
-- `OcrServiceTests.ExtractSampleImage_ReturnsTextOrEmpty` downloads `jpn.traineddata` when it is missing.
+- `OcrServiceTests.SnippingToolOcrTest` (FehVideoOcrTest) compares real OCR output for images in `FehVideoOcrTest/Resources` with exact strings, so results vary with the installed Snipping Tool's OCR model.
+- `OcrServiceTests.SnippingToolOcrTest2` (FehVideoOcrTest) reads a hard-coded capture folder under `FehDialogExtractor/bin/Debug`.
+- `ApplicationOcrTests.AzureVisionOcrTest` (FehDialogExtractorTest) needs the git-ignored `FehDialogExtractor/azurevision.json` (`Endpoint`, `ApiKey`). The API call itself is compiled out.
+- `ApplicationOcrTests.ExtractSampleImage_ReturnsTextOrEmpty` (FehDialogExtractorTest) downloads `jpn.traineddata` when it is missing. It uses `SampleImage2.jpg` from `FehOcr.CommonTest/Resources`.
+- Tests read resources directly from the project folders (`../../../Resources` from the output directory); do not copy them to the output directory at build time.
 - `HtmlToDatabaseTest` fetches live news pages and compares against a temporary copy of `F:\trunk\Websites\fire-emblem.fun\db\fe-shadows.sqlite3`; it is inconclusive if that file is missing. `HtmlImportRegressionTests` covers the same parser offline through `ImportTopicHtml`.
 
 ## Architecture

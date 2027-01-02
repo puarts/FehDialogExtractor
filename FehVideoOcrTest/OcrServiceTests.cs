@@ -416,7 +416,7 @@ namespace FehVideoOcrTest
             int[] specialCounts)
         {
             var svc = new OcrService();
-            var imagePath = Path.Combine(AppContext.BaseDirectory, "../../../../FehDialogExtractor/Samples", imageFileName);
+            var imagePath = Path.Combine(AppContext.BaseDirectory, "../../../Resources", imageFileName);
             imagePath = Path.GetFullPath(imagePath);
 
             var skillInfos = SkillInfoExtractor.ExtractSKillInfos(imagePath);
@@ -455,8 +455,8 @@ namespace FehVideoOcrTest
         public void SnippingToolOcrTest2()
         {
             var svc = new OcrService();
-            var samplePath = Path.Combine(AppContext.BaseDirectory, "../../../../FehDialogExtractor/Samples",
-"SkillDesc-01.png"
+            var samplePath = Path.Combine(AppContext.BaseDirectory, "../../../Resources",
+"SkillDesc-01/SkillDesc-01.png"
                 //"Hiragana-Katakana-Gojuuon.jpg"
                 );
             samplePath = Path.GetFullPath(samplePath);

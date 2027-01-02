@@ -9,7 +9,7 @@ public class OcrServiceTests
     public void MicrofostOcrTest()
     {
         var svc = new OcrService();
-        var samplePath = Path.Combine(AppContext.BaseDirectory, "../../../../FehDialogExtractor/Samples", "SampleImage2.jpg");
+        var samplePath = Path.Combine(AppContext.BaseDirectory, "../../../Resources", "SampleImage2.jpg");
         samplePath = Path.GetFullPath(samplePath);
 
         var recognized = svc.ExtractTextFromImageWinRt(samplePath);

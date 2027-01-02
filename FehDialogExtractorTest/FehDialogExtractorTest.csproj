@@ -23,11 +23,4 @@
     <ProjectReference Include="..\FehDialogExtractor\FehDialogExtractor.csproj" />
   </ItemGroup>
 
-  <ItemGroup>
-    <None Include="Resources\FaceRecognitionInputImages\**\*.*">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <Link>Resources\FaceRecognitionInputImages\%(RecursiveDir)%(Filename)%(Extension)</Link>
-    </None>
-  </ItemGroup>
-
 </Project>

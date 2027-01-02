@@ -10,7 +10,7 @@ public class ApplicationOcrTests
     public void AzureVisionOcrTest()
     {
         var svc = new OcrService();
-        var samplePath = Path.Combine(AppContext.BaseDirectory, "../../../../FehDialogExtractor/Samples", "SampleImage2.jpg");
+        var samplePath = Path.Combine(AppContext.BaseDirectory, "../../../../FehOcr.CommonTest/Resources", "SampleImage2.jpg");
         samplePath = Path.GetFullPath(samplePath);
 
         var settingPath = Path.Combine(AppContext.BaseDirectory, "../../../../FehDialogExtractor", "azurevision.json");
@@ -26,12 +26,12 @@ public class ApplicationOcrTests
     public void ExtractSampleImage_ReturnsTextOrEmpty()
     {
         var svc = new OcrService();
-        var samplePath = Path.Combine(AppContext.BaseDirectory, "../../../../FehDialogExtractor/Samples", "SampleImage2.jpg");
+        var samplePath = Path.Combine(AppContext.BaseDirectory, "../../../../FehOcr.CommonTest/Resources", "SampleImage2.jpg");
         samplePath = Path.GetFullPath(samplePath);
 
         if (!File.Exists(samplePath))
         {
-            Assert.Inconclusive($"Sample image not found at '{samplePath}'. Place SampleImage.jpg in the FehDialogExtractor project root to run this test.");
+            Assert.Inconclusive($"Sample image not found at '{samplePath}'. Place SampleImage2.jpg in FehOcr.CommonTest/Resources to run this test.");
             return;
         }
 
