@@ -17,6 +17,15 @@ public record SkillInfo(
 
 public static class SkillInfoExtractor
 {
+    private const string SkillListTitle = "習得可能スキル";
+
+    // 画面をキャプチャした画像の高さの目安。行をまとめるしきい値はこの大きさで調整している
+    private const float StandardImageHeight = 1000;
+
+    // 動画から直接取り出した画像は大きく、暗い背景の文字まで読めてしまうので、より明るいところまで黒くする
+    private const int DarkPixelThreshold = 40;
+    private const int LargeImageDarkPixelThreshold = 80;
+
     public static bool ExaminesIsSkillInfoImage(string imagePath)
     {
         var ocr = new Ocr();
@@ -29,7 +38,7 @@ public static class SkillInfoExtractor
         for (int i = 0; i < 3; ++i)
         {
             var line = lines[i];
-            if (line.Text.StartsWith("習得可能スキル"))
+            if (line.Text.Contains(SkillListTitle))
             {
                 return true;
             }
@@ -44,21 +53,22 @@ public static class SkillInfoExtractor
 
         var adjustImagePath = Path.Combine(AppContext.BaseDirectory,
             Path.GetFileNameWithoutExtension(imagePath) + ".tmp" + Path.GetExtension(imagePath));
+        var scale = GetImageScale(imagePath);
         svc.CreatePreprocessedImageForOcr(imagePath, adjustImagePath,
-            40);
+            scale > 1 ? LargeImageDarkPixelThreshold : DarkPixelThreshold);
 
         var ocr = new Ocr();
         if (!ocr.IsAvailable)
             throw new InvalidOperationException("SnippingToolOcr is not available. Snipping Tool may not be installed.");
 
         var lines = ocr.ConvertToText(adjustImagePath);
-        var messages = SkillInfoExtractor.ExtractSkillMessages(lines);
+        var messages = SkillInfoExtractor.ExtractSkillMessages(lines, scale);
         var skillInfos = SkillInfoExtractor.ExtractSkillInfos(messages).ToList();
 
         // タイプは輝度をいじってない方が安定するので、もう一度OCRしてタイプだけ上書きする
         {
             var lines2 = ocr.ConvertToText(imagePath);
-            var messages2 = SkillInfoExtractor.ExtractSkillMessages(lines2);
+            var messages2 = SkillInfoExtractor.ExtractSkillMessages(lines2, scale);
             var skillInfos2 = SkillInfoExtractor.ExtractSkillInfos(messages2);
 
             for (int i = 0; i < skillInfos.Count; ++i)
@@ -159,7 +169,16 @@ public static class SkillInfoExtractor
         }
     }
 
-    public static List<ExtractedMessage> ExtractSkillMessages(IEnumerable<Line> lines)
+    /// <returns>標準より大きい画像の拡大率。標準に近い画像は 1。</returns>
+    private static float GetImageScale(string imagePath)
+    {
+        using var stream = File.OpenRead(imagePath);
+        using var image = System.Drawing.Image.FromStream(stream, false, false);
+        var scale = image.Height / StandardImageHeight;
+        return scale < 1.2f ? 1 : scale;
+    }
+
+    public static List<ExtractedMessage> ExtractSkillMessages(IEnumerable<Line> lines, float scale = 1)
     {
         var messages = new List<ExtractedMessage>();
         var message = new ExtractedMessage();
@@ -167,7 +186,7 @@ public static class SkillInfoExtractor
         foreach (var line in lines)
         {
             //Console.WriteLine($"pos=({line.X1}, {line.Y1}), height={line.Y3 - line.Y1}: {line.Text}");
-            if (message.IsPartOfMessage(line))
+            if (message.IsPartOfMessage(line, scale))
             {
                 message.Lines.Add(line);
             }
@@ -201,7 +220,7 @@ public static class SkillInfoExtractor
         foreach (var message in messages)
         {
             var text = message.ToString();
-            if (text.StartsWith("習得可能"))
+            if (text.StartsWith("習得可能") || text.Contains(SkillListTitle))
             {
                 continue;
             }

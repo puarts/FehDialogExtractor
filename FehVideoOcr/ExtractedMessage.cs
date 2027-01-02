@@ -104,7 +104,8 @@ public record ExtractedMessage
         return line.Y3 - line.Y1;
     }
 
-    public bool IsPartOfMessage(Line line)
+    /// <param name="scale">画像の拡大率。ピクセル単位のしきい値に掛ける。</param>
+    public bool IsPartOfMessage(Line line, float scale = 1)
     {
         var fontHeight = CalcAverageFontHeight();
         if (fontHeight == 0) return true;
@@ -113,7 +114,7 @@ public record ExtractedMessage
         {
             var otherFontHeight = GetFontHeight(line);
             var fontHeightDiff = Math.Abs(fontHeight - otherFontHeight);
-            var fontHeightThreshold = 3;
+            var fontHeightThreshold = 3 * scale;
             if (fontHeightDiff > fontHeightThreshold) return false;
         }
 
@@ -128,8 +129,8 @@ public record ExtractedMessage
         // 同じ行の判定
         {
             var maxY1 = GetMaxY1();
-            var topThreshold = 3;
-            var bottomThreshold = 3;
+            var topThreshold = 3 * scale;
+            var bottomThreshold = 3 * scale;
             bool isSameLine = maxY1 - topThreshold < line.Y1 && line.Y1 < maxY1 + bottomThreshold;
             if (isSameLine)
             {

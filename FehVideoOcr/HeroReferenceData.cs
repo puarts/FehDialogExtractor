@@ -147,7 +147,7 @@ public sealed class HeroReferenceData
             .ToList();
     }
 
-    private static int GetEditDistance(string a, string b)
+    internal static int GetEditDistance(string a, string b)
     {
         var previous = Enumerable.Range(0, b.Length + 1).ToArray();
         for (var i = 1; i <= a.Length; i++)

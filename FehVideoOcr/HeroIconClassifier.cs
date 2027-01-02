@@ -17,7 +17,7 @@ public sealed class HeroIconClassifier : IDisposable
     private const double NormalizedNameHeight = 48;
 
     // 文字の高さに対するアイコン画像の高さの比。実測は約0.55だが、名前の長さや文字種で変わるため幅を持たせる
-    private const double MinIconScale = 0.4;
+    private const double MinIconScale = 0.3;
     private const double MaxIconScale = 1.0;
     private const double IconScaleStep = 0.025;
 
@@ -83,7 +83,8 @@ public sealed class HeroIconClassifier : IDisposable
         using var image = LoadImage(imagePath, ImreadModes.ColorBgr);
         var height = nameBounds.Height;
         var region = Rectangle.Round(RectangleF.FromLTRB(
-            nameBounds.Right - height * 0.3f,
+            // OCRがアイコンまで名前の一部として読むことがあるので、名前の末尾も含めて探す
+            nameBounds.Right - height * 1.3f,
             nameBounds.Top - height * 0.6f,
             nameBounds.Right + height * 2f,
             nameBounds.Bottom + height * 0.8f));

@@ -15,6 +15,9 @@ public sealed record HeroInfo(
     string WeaponType = "",
     string MoveType = "")
 {
+    /// <summary>二つ名（「最後の眷属」など）。読み取れなかった場合は空。</summary>
+    public string Epithet { get; init; } = "";
+
     /// <summary>原作タイトル。判定できなかった場合は空。</summary>
     public IReadOnlyList<string> Origins { get; init; } = [];
 
@@ -33,6 +36,9 @@ public sealed record HeroInfo(
     };
 }
 
+/// <summary>登録済みの英雄。Illustrator は1人目だけを入れる。</summary>
+public sealed record RegisteredHero(string Name, string Epithet, string Illustrator);
+
 public static partial class HeroInfoExtractor
 {
     private const double IconScoreThreshold = 0.7;
@@ -46,7 +52,36 @@ public static partial class HeroInfoExtractor
         if (!ocr.IsAvailable)
             throw new InvalidOperationException("SnippingToolOcr is not available. Snipping Tool may not be installed.");
 
-        var lines = ocr.ConvertToText(imagePath);
+        return ExtractHeroInfo(imagePath, ocr.ConvertToText(imagePath), ocr, classifier, referenceData);
+    }
+
+    /// <summary>
+    /// 表示順に並んだ画像から英雄を抽出する。二つ名は紹介画像に載らないため、その直前の画像から読み取る。
+    /// 紹介画像でない画像の Hero は null になる。
+    /// </summary>
+    public static IEnumerable<(string Path, HeroInfo? Hero)> ExtractHeroInfos(
+        IEnumerable<string> imagePaths, HeroIconClassifier classifier, HeroReferenceData? referenceData = null)
+    {
+        var ocr = new Ocr();
+        if (!ocr.IsAvailable)
+            throw new InvalidOperationException("SnippingToolOcr is not available. Snipping Tool may not be installed.");
+
+        var tracker = new HeroEpithetTracker();
+        foreach (var path in imagePaths)
+        {
+            var lines = ocr.ConvertToText(path);
+            var hero = ExtractHeroInfo(path, lines, ocr, classifier, referenceData);
+            if (hero is null)
+                tracker.AddOtherImage(HeroEpithetReader.Read(path, lines, ocr));
+            else
+                hero = hero with { Epithet = tracker.GetEpithet(hero.PureName) };
+            yield return (path, hero);
+        }
+    }
+
+    private static HeroInfo? ExtractHeroInfo(
+        string imagePath, IReadOnlyList<Line> lines, Ocr ocr, HeroIconClassifier classifier, HeroReferenceData? referenceData)
+    {
         if (ParseLines(lines) is not var (hero, nameBounds))
             return null;
 
@@ -120,14 +155,16 @@ public static partial class HeroInfoExtractor
     }
 
     /// <summary>
-    /// pure_name・武器種・移動タイプが同じ英雄のうち、イラストレーターが異なるものの名前を返す。
-    /// 多くは別バージョンだが、イラストレーターの読み間違いによる重複の可能性もある。
+    /// 登録済みの同じ英雄を探す。見つからない場合は Registered が null になる。
+    /// SameTypeHeroes は pure_name・武器種・移動タイプが同じ別の英雄で、多くは別バージョンだが、読み間違いによる重複の可能性もある。
     /// </summary>
-    public static IReadOnlyList<string> FindSameTypeHeroes(HeroInfo hero, string dbPath)
+    public static (RegisteredHero? Registered, IReadOnlyList<RegisteredHero> SameTypeHeroes) FindRegisteredHero(HeroInfo hero, string dbPath)
     {
         using var connection = new SqliteConnection($"Data Source={dbPath};Mode=ReadOnly");
         connection.Open();
-        return ReadSameTypeHeroes(connection, hero).Where(x => !x.HasSameIllustrator).Select(x => x.Name).ToList();
+        var heroes = ReadSameTypeHeroes(connection, hero);
+        var registered = FindSameHero(heroes, hero);
+        return (registered, heroes.Where(x => x != registered).ToList());
     }
 
     /// <summary>
@@ -141,16 +178,17 @@ public static partial class HeroInfoExtractor
 
         using var connection = new SqliteConnection($"Data Source={dbPath};Mode=ReadWrite");
         connection.Open();
-        if (ReadSameTypeHeroes(connection, hero).Any(x => x.HasSameIllustrator))
+        if (FindSameHero(ReadSameTypeHeroes(connection, hero), hero) != null)
             return false;
 
         using var command = connection.CreateCommand();
         command.CommandText = """
-            INSERT INTO heroes (name, pure_name, illustrator, cv, weapon_type, move_type, type, origin)
-            VALUES (@name, @pureName, @illustrator, @cv, @weaponType, @moveType, @type, @origin)
+            INSERT INTO heroes (name, pure_name, epithet, illustrator, cv, weapon_type, move_type, type, origin)
+            VALUES (@name, @pureName, @epithet, @illustrator, @cv, @weaponType, @moveType, @type, @origin)
             """;
         command.Parameters.AddWithValue("@name", hero.PureName);
         command.Parameters.AddWithValue("@pureName", ToDbList([hero.PureName]));
+        command.Parameters.AddWithValue("@epithet", hero.Epithet == "" ? DBNull.Value : hero.Epithet);
         command.Parameters.AddWithValue("@illustrator", ToDbList(hero.Illustrators));
         command.Parameters.AddWithValue("@cv", ToDbList(hero.Cvs));
         command.Parameters.AddWithValue("@weaponType", hero.WeaponType);
@@ -160,26 +198,50 @@ public static partial class HeroInfoExtractor
         return command.ExecuteNonQuery() > 0;
     }
 
-    // pure_name・武器種・移動タイプが同じ別バージョンは100組以上いるので、イラストレーターも比べて区別する。
+    /// <summary>
+    /// 二つ名は、pure_name・武器種・移動タイプが同じ英雄の間で重複しないので、両方に二つ名があればそれで判定する。
+    /// 二つ名が分からない場合は、イラストレーターで判定する。
+    /// </summary>
+    private static RegisteredHero? FindSameHero(IReadOnlyList<RegisteredHero> heroes, HeroInfo hero)
+    {
+        var epithet = NormalizeEpithet(hero.Epithet);
+        if (epithet == "")
+            return heroes.FirstOrDefault(x => HasSameIllustrator(x, hero));
+
+        return heroes.FirstOrDefault(x => NormalizeEpithet(x.Epithet) == epithet)
+            // 「神竜の王子」と「神竜の王女」のように1文字違いの別人もいるので、似ているだけの場合はイラストレーターも確かめる
+            ?? heroes.FirstOrDefault(x => HasSameIllustrator(x, hero)
+                && (x.Epithet == "" || IsSimilarEpithet(NormalizeEpithet(x.Epithet), epithet)));
+    }
+
     // 2人目以降は後から追加された神装のイラストレーターで、紹介画像には載らないため、1人目だけを比べる
-    private static List<(string Name, bool HasSameIllustrator)> ReadSameTypeHeroes(SqliteConnection connection, HeroInfo hero)
+    private static bool HasSameIllustrator(RegisteredHero registered, HeroInfo hero) =>
+        HeroReferenceData.NormalizeText(registered.Illustrator) == HeroReferenceData.NormalizeText(hero.Illustrators[0]);
+
+    // 読み間違えても多くの文字は合うので、半分以上が一致すれば同じとみなす
+    private static bool IsSimilarEpithet(string a, string b) =>
+        HeroReferenceData.GetEditDistance(a, b) * 2 <= Math.Min(a.Length, b.Length);
+
+    private static string NormalizeEpithet(string epithet) =>
+        string.Concat(HeroReferenceData.NormalizeText(epithet).Where(char.IsLetterOrDigit));
+
+    // 敵専用の「○○(敵)」は、後から味方として実装された英雄と二つ名まで同じことがあるので除く
+    private static List<RegisteredHero> ReadSameTypeHeroes(SqliteConnection connection, HeroInfo hero)
     {
         using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT coalesce(name, ''), coalesce(pure_name, ''), coalesce(illustrator, '') FROM heroes
-            WHERE weapon_type = @weaponType AND move_type = @moveType
+            SELECT coalesce(name, ''), coalesce(pure_name, ''), coalesce(epithet, ''), coalesce(illustrator, '') FROM heroes
+            WHERE weapon_type = @weaponType AND move_type = @moveType AND coalesce(name, '') NOT LIKE '%(敵)'
             """;
         command.Parameters.AddWithValue("@weaponType", hero.WeaponType);
         command.Parameters.AddWithValue("@moveType", hero.MoveType);
-        var illustrator = HeroReferenceData.NormalizeText(hero.Illustrators[0]);
         using var reader = command.ExecuteReader();
-        var heroes = new List<(string, bool)>();
+        var heroes = new List<RegisteredHero>();
         while (reader.Read())
         {
-            if (!HeroReferenceData.ContainsPureName(reader.GetString(1), hero.PureName))
-                continue;
-            var registered = reader.GetString(2).Split('|', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
-            heroes.Add((reader.GetString(0), HeroReferenceData.NormalizeText(registered) == illustrator));
+            if (HeroReferenceData.ContainsPureName(reader.GetString(1), hero.PureName))
+                heroes.Add(new RegisteredHero(reader.GetString(0), reader.GetString(2),
+                    reader.GetString(3).Split('|', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? ""));
         }
         return heroes;
     }

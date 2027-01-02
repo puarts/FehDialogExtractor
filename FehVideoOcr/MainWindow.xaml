@@ -17,6 +17,8 @@
         </DockPanel>
         <WrapPanel Grid.Row="1" Margin="0,0,0,6">
             <Button x:Name="CaptureButton" Margin="0,0,8,4" Padding="10,4" Content="定期キャプチャ開始" Click="Capture_Click" />
+            <Button x:Name="VideoCaptureButton" Margin="0,0,8,4" Padding="10,4" Content="動画を自動キャプチャ" Click="VideoCapture_Click"
+                    ToolTip="動画を自動で送りながら、場面ごとに1枚ずつ保存します。画面の最大化は不要です。" />
             <Button Margin="0,0,8,4" Padding="10,4" Content="強制キャプチャ" Click="ForceCapture_Click" />
             <Button x:Name="ExtractButton" Margin="0,0,8,4" Padding="10,4" Content="表示画面からテキスト抽出" Click="Extract_Click" />
             <Button x:Name="FolderOcrButton" Margin="0,0,8,4" Padding="10,4" Content="画像フォルダからテキスト抽出..." Click="FolderOcr_Click" />

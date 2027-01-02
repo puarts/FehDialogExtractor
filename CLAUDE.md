@@ -48,13 +48,15 @@ Three independent apps, split out of what was originally one (`FehDialogExtracto
 - **FehDialogExtractor**: general capture, image OCR (selectable engine) and face cropping. MVVM: `MainViewModel` holds commands and settings; `MainWindow.xaml.cs` handles window chrome, zoom and drag-and-drop OCR.
 - **FehVideoOcr**: captures skill-introduction videos, OCRs them, and registers skills in SQLite. Code-behind only, no view model.
 - **FeShadowsNewsImporter**: downloads a Shadows news page and registers disciples and magics in SQLite. Does not use the shared library.
-- **FehOcr.Common**: `OcrService` and `WebCaptureService`, used by the first two apps.
+- **FehOcr.Common**: `OcrService`, `WebCaptureService` and `VideoCaptureService`, used by the first two apps (`VideoCaptureService` only by FehVideoOcr).
 
 Namespaces do not follow projects: `OcrService` (in `FehOcr.Common`) and `SkillInfoExtractor` / `ExtractedMessage` (in `FehVideoOcr`) live in `FehDialogExtractor.Sevices`. The `Sevices` misspelling is used consistently in folder and namespace names.
 
 ### Capture
 
 `WebCaptureService.RunAsync` screenshots a WebView2 at an interval. With correlation enabled it compares 160x90 grayscale thumbnails and saves a frame only after it has stayed stable for at least one comparison and then changed (or capture stopped), giving one image per scene. Settings are passed as `Func<>` so they can change during capture.
+
+`VideoCaptureService.RunAsync` instead seeks the page's `<video>` element and copies frames through a canvas, so window size and playback do not matter. Both share `StableFrameSelector`. Its script runs through the DevTools `Runtime.evaluate` call because `ExecuteScriptAsync` does not await promises. YouTube picks a low resolution for small players, so the script requests 1080p through the undocumented `movie_player` API, and a frame is only accepted once both time and resolution match (the first frame after a quality switch is stale).
 
 ### OCR
 
@@ -68,17 +70,21 @@ Namespaces do not follow projects: `OcrService` (in `FehOcr.Common`) and `SkillI
 4. `ExtractedMessage.ToString()` joins wrapped lines and fixes common misreadings using the tables at the top of that class.
 5. `ExtractSkillInfos` is a state machine over messages that recognises might, range, special count and passive A/B/C icons, including the characters those icons are commonly misread as.
 
+Line grouping uses pixel thresholds tuned for screen captures about 1000px high. Larger images (1080x1920 from `VideoCaptureService`) scale those thresholds and use a higher dark-pixel threshold, because more of the dimmed background becomes readable. The preprocessed image is written next to the executable under the source file's name, so parallel runs need distinct file names.
+
 OCR accuracy fixes usually mean adding to these tables and prefix sets; each entry affects every image, so rerun `SnippingToolOcrTest`.
 
 ### Hero extraction (FehVideoOcr)
 
 `HeroInfoExtractor` finds the `CV:` and `イラスト:` lines by OCR and takes the larger line just above `CV:` as the name; images missing any of these are not hero images. `HeroIconClassifier` then searches the area right of the name for weapon and move icons, using masked multi-scale template matching (Emgu.CV) against `FehVideoOcr/Resources/*Icons`. Sizes are normalized by the height of the name text because capture and icon sizes are unrelated.
 
+The epithet (二つ名, `epithet` column) is not on the hero image but on the image shown just before it. `ExtractHeroInfos` therefore needs images in display order: `HeroEpithetReader` recognises the slanted one- or two-line text by angle and position and votes over several crops, and `HeroEpithetTracker` links it to the following hero, or to none if too many other images lie between.
+
 `HeroOriginDetector` reads the game title logos at the top. Their subtitles are tiny and misread in consistent ways (覚醒 → 党醒), so it re-reads an enlarged crop and picks the known title with the most matching characters, returning nothing when titles cannot be told apart. New games must be added to its tables. When no logo is readable, the origin comes from `HeroReferenceData` if the character's series decide it, then from `EstimateOriginsFromSqlite3Db` (registered heroes with the same name and voice actor).
 
 `HeroReferenceData` corrects OCR results using `feh-staff.sqlite3` and `feh-original_heroes.sqlite3` in the same folder as the target database; both are optional. New staff may be unregistered, so a name is only replaced when exactly one registered name is close enough, and staff names under 4 characters are never replaced (近藤唯 and 近藤隆 are different people). Anything else becomes an entry in `HeroInfo.Notes`. `series` and `origin` spell some titles differently (外伝 → Echoes).
 
-`pure_name`, `illustrator` and `cv` are stored as `|a|b|`. `name` gets the recognised name as a placeholder because the image does not show the full one. The colour goes in the `type` column and is derived from `weapon_type`. `origin` is `a|b` without outer bars. Duplicates are detected by `pure_name` (with or without 男/女), `weapon_type`, `move_type` and the first illustrator. The illustrator is needed because over 100 groups of alternate versions share the other three; later illustrators drew resplendent costumes and are ignored.
+`pure_name`, `illustrator` and `cv` are stored as `|a|b|`. `name` gets the recognised name as a placeholder because the image does not show the full one. The colour goes in the `type` column and is derived from `weapon_type`. `origin` is `a|b` without outer bars. Duplicates are detected by `pure_name` (with or without 男/女), `weapon_type`, `move_type` and `epithet`, which together are unique; the first three alone are shared by over 100 groups of alternate versions. The first illustrator is only a fallback, for when an epithet is missing or merely similar (possibly misread); later illustrators drew resplendent costumes and are ignored. Enemy-only rows, named `…(敵)`, are never matched.
 
 ### Databases
 

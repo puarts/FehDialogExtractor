@@ -110,10 +110,10 @@ public class HeroInfoExtractorTests
         try
         {
             File.Copy(Path.Combine(s_resourceDirectory, "feh-heroes.sqlite3"), path);
-            // シグルド・伝承シグルド・総選挙シグルドは、名前・武器種・移動タイプがすべて同じ
+            // 二つ名が分からない場合。シグルド・伝承シグルド・総選挙シグルドは、名前・武器種・移動タイプがすべて同じ
             var hero = new HeroInfo("シグルド", ["新しい絵師"], ["森川智之"], "剣", "騎馬");
-            CollectionAssert.IsSubsetOf(
-                new[] { "シグルド", "伝承シグルド", "総選挙シグルド" }, HeroInfoExtractor.FindSameTypeHeroes(hero, path).ToArray());
+            CollectionAssert.IsSubsetOf(new[] { "シグルド", "伝承シグルド", "総選挙シグルド" },
+                HeroInfoExtractor.FindRegisteredHero(hero, path).SameTypeHeroes.Select(x => x.Name).ToArray());
             Assert.IsTrue(HeroInfoExtractor.AddHeroToSqlite3Db(hero, path));
 
             // CVの読み方が違っても登録済みとみなす
@@ -125,6 +125,69 @@ public class HeroInfoExtractorTests
             Assert.IsFalse(HeroInfoExtractor.AddHeroToSqlite3Db(new HeroInfo("カムイ", ["bthx"], ["x"], "青竜", "歩行"), path));
             // 神装のイラストレーター（サーリャのＫｅＧ）が描いた別バージョンは、新しい英雄として登録する
             Assert.IsTrue(HeroInfoExtractor.AddHeroToSqlite3Db(new HeroInfo("サーリャ", ["KeG"], ["x"], "赤魔", "歩行"), path));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [TestMethod]
+    public void FindRegisteredHero_DistinguishesVersionsByEpithet()
+    {
+        var path = Path.Combine(s_resourceDirectory, "feh-heroes.sqlite3");
+        string? Find(string name, string epithet, string illustrator, string weapon, string move) => HeroInfoExtractor
+            .FindRegisteredHero(new HeroInfo(name, [illustrator], ["x"], weapon, move) { Epithet = epithet }, path).Registered?.Name;
+
+        // 二つ名が一致すれば、イラストレーターの読み方は問わない
+        Assert.AreEqual("伝承シグルド", Find("シグルド", "運命の聖騎士", "x", "剣", "騎馬"));
+        Assert.AreEqual("総選挙シグルド", Find("シグルド", "未来に繋ぐ聖義", "x", "剣", "騎馬"));
+        // 二つ名を読み間違えても、イラストレーターが同じなら登録済みとみなす
+        Assert.AreEqual("子供エメリナ", Find("エメリナ", "心優しぎ聖女王", "8イチビ8", "杖", "歩行"));
+        // イラストレーターまで同じ別バージョンも区別できる
+        Assert.AreEqual("水着カスパル", Find("カスパル", "灼熱の猛特訓", "めか", "斧", "歩行"));
+        Assert.IsNull(Find("カスパル", "新しい二つ名", "めか", "斧", "歩行"));
+        // DBに二つ名がない英雄は、イラストレーターで判定する
+        Assert.IsNull(Find("シグルド", "新しい二つ名", "x", "剣", "騎馬"));
+    }
+
+    [TestMethod]
+    public void FindRegisteredHero_FindsEveryRegisteredHero()
+    {
+        var path = Path.Combine(s_resourceDirectory, "feh-heroes.sqlite3");
+        using var connection = new SqliteConnection($"Data Source={path};Mode=ReadOnly");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT name, pure_name, epithet, weapon_type, move_type FROM heroes
+            WHERE epithet <> '' AND pure_name <> '' AND name NOT LIKE '%(敵)'
+            """;
+        using var reader = command.ExecuteReader();
+        var count = 0;
+        while (reader.Read())
+        {
+            var pureName = reader.GetString(1).Split('|', StringSplitOptions.RemoveEmptyEntries)[0];
+            var hero = new HeroInfo(pureName, ["x"], ["x"], reader.GetString(3), reader.GetString(4)) { Epithet = reader.GetString(2) };
+            Assert.AreEqual(reader.GetString(0), HeroInfoExtractor.FindRegisteredHero(hero, path).Registered?.Name);
+            count++;
+        }
+        Assert.IsGreaterThan(1000, count);
+    }
+
+    [TestMethod]
+    public void AddHeroToSqlite3Db_StoresEpithet()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"feh-hero-test-{Guid.NewGuid():N}.sqlite3");
+        try
+        {
+            File.Copy(Path.Combine(s_resourceDirectory, "feh-heroes.sqlite3"), path);
+            var hero = new HeroInfo("レア", ["鳴瀬うろこ"], ["井上喜久子"], "青竜", "歩行") { Epithet = "最後の眷属" };
+            Assert.IsTrue(HeroInfoExtractor.AddHeroToSqlite3Db(hero, path));
+            Assert.IsFalse(HeroInfoExtractor.AddHeroToSqlite3Db(hero, path));
+            var (registered, others) = HeroInfoExtractor.FindRegisteredHero(hero, path);
+            Assert.AreEqual(new RegisteredHero("レア", "最後の眷属", "鳴瀬うろこ"), registered);
+            Assert.IsEmpty(others);
         }
         finally
         {

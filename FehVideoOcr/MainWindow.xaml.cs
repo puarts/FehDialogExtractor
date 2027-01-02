@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using FehDialogExtractor.Sevices;
 using FehOcr.Common;
@@ -14,6 +15,7 @@ public partial class MainWindow : Window
 {
     private const string DefaultUrl = "https://www.youtube.com/@NintendoMobile/videos";
     private readonly WebCaptureService _captureService = new();
+    private readonly VideoCaptureService _videoCaptureService = new();
     private readonly string _settingsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FehVideoOcr", "user-settings.json");
     private bool _isCapturing;
     private bool _captureActive;
@@ -60,30 +62,48 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void Capture_Click(object sender, RoutedEventArgs e)
+    private async void Capture_Click(object sender, RoutedEventArgs e) =>
+        await RunCaptureAsync(CaptureButton, "キャプチャ停止", async (directory, interval, threshold, sampleCount) =>
+        {
+            await _captureService.RunAsync(WebView, directory, interval, () => _isCapturing,
+                () => CorrelationCheck.IsChecked == true, () => threshold,
+                () => FullSamplingCheck.IsChecked == true, () => sampleCount);
+            Log("キャプチャを終了しました。");
+        });
+
+    private async void VideoCapture_Click(object sender, RoutedEventArgs e) =>
+        await RunCaptureAsync(VideoCaptureButton, "自動キャプチャ停止", async (directory, interval, threshold, sampleCount) =>
+        {
+            var savedCount = await _videoCaptureService.RunAsync(WebView, directory, interval, threshold,
+                FullSamplingCheck.IsChecked == true, sampleCount, () => _isCapturing, Log);
+            Log($"自動キャプチャを{(_isCapturing ? "完了" : "中止")}しました: {savedCount}枚保存");
+        });
+
+    /// <summary>キャプチャを開始する。実行中に同じボタンが押された場合は停止する。</summary>
+    private async Task RunCaptureAsync(Button button, string stopText, Func<string, int, double, int, Task> capture)
     {
         if (_captureActive)
         {
             _isCapturing = false;
-            CaptureButton.IsEnabled = false;
-            CaptureButton.Content = "停止中...";
+            button.IsEnabled = false;
+            button.Content = "停止中...";
             return;
         }
 
         if (!TryReadCaptureSettings(out var interval, out var threshold, out var sampleCount))
             return;
+        var startText = button.Content;
         try
         {
             _captureDirectory = WebCaptureService.ResolveDirectory(OutputBox.Text);
             _captureActive = true;
             _isCapturing = true;
             CaptureSettingsPanel.IsEnabled = false;
-            CaptureButton.Content = "キャプチャ停止";
+            CaptureButton.IsEnabled = VideoCaptureButton.IsEnabled = false;
+            button.IsEnabled = true;
+            button.Content = stopText;
             Log($"キャプチャ開始: {_captureDirectory}");
-            await _captureService.RunAsync(WebView, _captureDirectory, interval, () => _isCapturing,
-                () => CorrelationCheck.IsChecked == true, () => threshold,
-                () => FullSamplingCheck.IsChecked == true, () => sampleCount);
-            Log("キャプチャを終了しました。");
+            await capture(_captureDirectory, interval, threshold, sampleCount);
         }
         catch (Exception exception)
         {
@@ -95,8 +115,8 @@ public partial class MainWindow : Window
             _captureActive = false;
             _captureDirectory = null;
             CaptureSettingsPanel.IsEnabled = true;
-            CaptureButton.IsEnabled = true;
-            CaptureButton.Content = "定期キャプチャ開始";
+            CaptureButton.IsEnabled = VideoCaptureButton.IsEnabled = true;
+            button.Content = startText;
         }
     }
 
@@ -226,10 +246,12 @@ public partial class MainWindow : Window
                         progress.Report($"{name} が登録先と同じフォルダにないため、これを使った補正は行いません。");
                 }
                 var referenceData = HeroReferenceData.Load(referenceDirectory);
-                foreach (var path in Directory.EnumerateFiles(folder, "*.png"))
+                // 二つ名は直前の画像から読み取るので、表示順（ファイル名の順）に処理する
+                var paths = Directory.GetFiles(folder, "*.png").Order(StringComparer.OrdinalIgnoreCase);
+                foreach (var (path, extracted) in HeroInfoExtractor.ExtractHeroInfos(paths, classifier, referenceData))
                 {
-                    progress.Report($"処理中: {path}");
-                    var hero = HeroInfoExtractor.ExtractHeroInfo(path, classifier, referenceData);
+                    progress.Report($"処理しました: {path}");
+                    var hero = extracted;
                     if (hero == null)
                     {
                         progress.Report("キャラクター紹介画像ではないためスキップしました。");
@@ -241,7 +263,9 @@ public partial class MainWindow : Window
                         hero = hero with { Origins = HeroInfoExtractor.EstimateOriginsFromSqlite3Db(hero, databasePath) };
                         notes.Add(hero.Origins.Count == 0 ? "出典: 判定できませんでした" : "出典: 登録済みの同名・同CVの英雄から推定");
                     }
-                    var sameTypeHeroes = HeroInfoExtractor.FindSameTypeHeroes(hero, databasePath);
+                    if (hero.Epithet == "")
+                        notes.Add("二つ名: 直前の画像から読み取れませんでした（登録済みかどうかはイラストレーターで判定）");
+                    var (registered, sameTypeHeroes) = HeroInfoExtractor.FindRegisteredHero(hero, databasePath);
                     string status;
                     if (hero.WeaponType == "" || hero.MoveType == "")
                         status = "未登録（アイコンを判定できませんでした）";
@@ -249,14 +273,19 @@ public partial class MainWindow : Window
                     {
                         status = "登録";
                         if (sameTypeHeroes.Count > 0)
-                            notes.Add($"重複の確認: 名前・武器種・移動タイプが同じ英雄がいます（{string.Join("、", sameTypeHeroes)}）");
+                            notes.Add($"重複の確認: 名前・武器種・移動タイプが同じ英雄がいます（{string.Join("、", sameTypeHeroes.Select(x => $"{x.Name}「{x.Epithet}」"))}）");
                         addedCount++;
                     }
                     else
-                        status = "登録済みのためスキップ";
+                    {
+                        status = $"登録済みのためスキップ（{registered?.Name}）";
+                        if (registered != null && hero.Epithet != "" && registered.Epithet != hero.Epithet)
+                            notes.Add($"二つ名: 登録済みの表記は「{registered.Epithet}」");
+                    }
                     progress.Report($"{hero.PureName}: {status}");
                     results.Add(string.Join(Environment.NewLine, (string[])[
                         $"{hero.PureName}: {status}",
+                        $"二つ名: {hero.Epithet}",
                         $"出典: {string.Join("、", hero.Origins)}",
                         $"属性: {hero.Color}",
                         $"武器種: {hero.WeaponType}",
