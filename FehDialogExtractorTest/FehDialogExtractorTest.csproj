@@ -21,8 +21,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\FehDialogExtractor\FehDialogExtractor.csproj" />
-    <ProjectReference Include="..\FehVideoOcr\FehVideoOcr.csproj" />
-    <ProjectReference Include="..\FeShadowsNewsImporter\FeShadowsNewsImporter.csproj" />
   </ItemGroup>
 
   <ItemGroup>

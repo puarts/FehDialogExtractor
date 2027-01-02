@@ -1,6 +1,6 @@
 using FehOcr.Common;
 
-namespace FehDialogExtractorTest;
+namespace FehOcr.CommonTest;
 
 [TestClass]
 public class WebCaptureServiceTests

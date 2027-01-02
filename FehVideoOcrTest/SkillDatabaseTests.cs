@@ -1,7 +1,7 @@
 using FehDialogExtractor.Sevices;
 using Microsoft.Data.Sqlite;
 
-namespace FehDialogExtractorTest;
+namespace FehVideoOcrTest;
 
 [TestClass]
 public class SkillDatabaseTests

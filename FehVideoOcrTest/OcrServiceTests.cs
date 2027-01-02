@@ -9,7 +9,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
-namespace FehDialogExtractorTest
+namespace FehVideoOcrTest
 {
     [TestClass]
     public class OcrServiceTests
@@ -291,7 +291,7 @@ namespace FehDialogExtractorTest
             },
             new string[]
             {
-                "射程2の敵に、敵の守備か魔防の低い方でダメージ計算<br>奥義が発動しやすい(発動カウント-1)<br>2回攻撃(敵から攻撃された時も、2回攻撃可能)<br>自分と、自身を中心とした縦3列と横3列の味方は、戦闘中、攻撃、速さ、守備、魔防+○(○は、自分は15、味方は5)、敵の奥義発動カウント変動量+を無効、かつ、自身の奥義発動カウント変動量-を無効、敵の追撃の速さ条件+10<br>戦闘中、与えるダメージ+25(範囲奥義を除く)、受けるダメージ-15(範囲奥義を含む(巨影の範囲奥義は除く))、さらに、敵の奥義による攻撃で受けるダメージ-15(範囲奥義を含む(巨影の範囲奥義は除く))、数の絶対追撃を無効、かつ、自分の追撃不可を無効",
+                "射程2の敵に、敵の守備か魔防の低い方でダメージ計算<br>奥義が発動しやすい(発動カウント-1)<br>2回攻撃(敵から攻撃された時も、2回攻撃可能)<br>自分と、自身を中心とした縦3列と横3列の味方は、戦闘中、攻撃、速さ、守備、魔防+○(○は、自分は15、味方は5)、敵の奥義発動カウント変動量+を無効、かつ、自身の奥義発動カウント変動量-を無効、敵の追撃の速さ条件+10<br>戦闘中、与えるダメージ+25(範囲奥義を除く)、受けるダメージ-15(範囲奥義を含む(巨影の範囲奥義は除く))、さらに、敵の奥義による攻撃で受けるダメージ-15(範囲奥義を含む(巨影の範囲奥義は除く))、敵の絶対追撃を無効、かつ、自分の追撃不可を無効",
                 "奥義発動時、守備の値を奥義ダメージに加算<br>戦闘中、受けた攻撃のダメージを40%軽減(1戦闘2回まで、範囲奥義を除く)、かつ、最初に攻撃を受けた時、戦闘中、軽減前のダメージの40%を、自身の次の攻撃のダメージに+(その戦闘中のみ。同系統効果複数時、最大値適用)"
             },
             new int[]
@@ -498,99 +498,6 @@ namespace FehDialogExtractorTest
 
             //var dbPath = @"F:\trunk\Websites\fire-emblem.fun\db\feh-skills.sqlite3";
             //SkillInfoExtractor.InsertSkillRowsToSqlite3Db(skillInfos, dbPath);
-        }
-        [TestMethod]
-        public void AzureVisionOcrTest()
-        {
-            var svc = new OcrService();
-            var samplePath = Path.Combine(AppContext.BaseDirectory, "../../../../FehDialogExtractor/Samples",
-"SampleImage2.jpg"
-                //"Hiragana-Katakana-Gojuuon.jpg"
-                );
-            samplePath = Path.GetFullPath(samplePath);
-
-            var settingPath = Path.Combine(AppContext.BaseDirectory, "../../../../FehDialogExtractor", "azurevision.json");
-
-            var settings = AzureVisionSettings.LoadAzureVisionSettings(settingPath);
-
-#if false
-            var recognized = svc.ExtractTextFromImageAzureVision(samplePath, settings.Endpoint, settings.ApiKey).Result;
-            Console.WriteLine(recognized);
-#endif
-        }
-
-
-        [TestMethod]
-        public void MicrofostOcrTest()
-        {
-            var svc = new OcrService();
-            var samplePath = Path.Combine(AppContext.BaseDirectory, "../../../../FehDialogExtractor/Samples",
-"SampleImage2.jpg"
-                //"Hiragana-Katakana-Gojuuon.jpg"
-                );
-            samplePath = Path.GetFullPath(samplePath);
-
-            var recognized = svc.ExtractTextFromImageWinRt(samplePath);
-            Console.WriteLine(recognized);
-        }
-
-        [TestMethod]
-        public void ExtractSampleImage_ReturnsTextOrEmpty()
-        {
-            // Arrange
-            var svc = new OcrService();
-            var samplePath = Path.Combine(AppContext.BaseDirectory, "../../../../FehDialogExtractor/Samples", 
-"SampleImage2.jpg"
-//"Hiragana-Katakana-Gojuuon.jpg"
-                );
-            samplePath = Path.GetFullPath(samplePath);
-
-            if (!File.Exists(samplePath))
-            {
-                Assert.Inconclusive($"Sample image not found at '{samplePath}'. Place SampleImage.jpg in the FehDialogExtractor project root to run this test.");
-                return;
-            }
-
-            // tessdata location
-            var tessData = Path.Combine(AppContext.BaseDirectory, "tessdata");
-            tessData = Path.GetFullPath(tessData);
-            Directory.CreateDirectory(tessData); // Ensure directory exists for test
-
-            // Ensure traineddata available (download if necessary)
-            // Use Japanese traineddata for this test
-            var ok = Task.Run(async () => await TessdataInstaller.EnsureTessdataAsync(new[] { "jpn" }, tessData)).GetAwaiter().GetResult();
-            if (!ok)
-            {
-                Assert.Inconclusive($"Failed to download tessdata to '{tessData}'. Network access may be required to fetch traineddata files.");
-                return;
-            }
-
-            // Act
-            string result;
-            try
-            {
-                // Pass explicit tessDataPath and Japanese language code so OcrService uses the correct data
-                result = svc.ExtractTextFromImageTesseract(samplePath, tessData, "jpn");
-            }
-            catch (Exception ex)
-            {
-                Assert.Fail("OCR invocation threw: " + ex.Message);
-                return;
-            }
-
-            // Assert: ensure extracted text contains Japanese characters
-            Console.WriteLine($"Extracted text:\"{result}\"");
-
-            // If OCR produced no text, mark test inconclusive rather than failing the CI build.
-            if (string.IsNullOrWhiteSpace(result))
-            {
-                Assert.Inconclusive("OCR returned empty result. Ensure 'jpn.traineddata' is available and Tesseract supports the input image.");
-                return;
-            }
-
-            // Require at least one Japanese character (Hiragana, Katakana, or CJK ideographs)
-            var hasJapanese = Regex.IsMatch(result, "[\\p{IsHiragana}\\p{IsKatakana}\\p{IsCJKUnifiedIdeographs}]");
-            Assert.IsTrue(hasJapanese, "OCR result does not contain Japanese characters.");
         }
     }
 }

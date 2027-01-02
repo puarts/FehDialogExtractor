@@ -3,6 +3,9 @@
   <Project Path="FehDialogExtractor/FehDialogExtractor.csproj" />
   <Project Path="FehDialogExtractorTest/FehDialogExtractorTest.csproj" />
   <Project Path="FehOcr.Common/FehOcr.Common.csproj" />
+  <Project Path="FehOcr.CommonTest/FehOcr.CommonTest.csproj" />
   <Project Path="FehVideoOcr/FehVideoOcr.csproj" />
+  <Project Path="FehVideoOcrTest/FehVideoOcrTest.csproj" />
   <Project Path="FeShadowsNewsImporter/FeShadowsNewsImporter.csproj" />
+  <Project Path="FeShadowsNewsImporterTest/FeShadowsNewsImporterTest.csproj" />
 </Solution>

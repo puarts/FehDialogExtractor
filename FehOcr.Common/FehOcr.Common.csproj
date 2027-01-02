@@ -9,6 +9,6 @@
     <PackageReference Include="Tesseract" Version="4.1.1" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.1404.49" />
     <ProjectReference Include="..\..\SnippingToolOcrSharp\SnippingToolOcr\SnippingToolOcr.csproj" />
-    <InternalsVisibleTo Include="FehDialogExtractorTest" />
+    <InternalsVisibleTo Include="FehOcr.CommonTest" />
   </ItemGroup>
 </Project>

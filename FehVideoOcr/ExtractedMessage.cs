@@ -36,6 +36,8 @@ public record ExtractedMessage
             new("ダメージを%軽減","ダメージを○○%軽減"),
             new("ダメージ+×", "ダメージ+○×"),
             new("〇", "○"),
+            new("+O(", "+○("),
+            new("(Cは、", "(○は、"),
             new("·", "・")
     ];
     public static Dictionary<string, string> ContinuousLineEndStrings { get; } = new Dictionary<string, string>

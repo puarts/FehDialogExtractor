@@ -3,6 +3,7 @@ using SnippingToolOcr;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text.RegularExpressions;
 using System.Windows.Media.Media3D;
 
 namespace FehDialogExtractor.Sevices;
@@ -180,21 +181,17 @@ public static class SkillInfoExtractor
         return messages;
     }
 
-    private static bool EndsWithNumber(this string text)
-    {
-        if (string.IsNullOrEmpty(text))
-            return false;
-        char lastChar = text[^1];
-        return char.IsDigit(lastChar);
-    }
+    // パッシブ種別の A/B/C。手前のアイコンが "エ" "M" "餐" などの文字として認識されることがある
+    private static readonly Regex s_PassiveNameRegex = new(
+        @"^(?<icon>[A-Za-z]|[^A-Za-z\s]{1,2})??(?<slot>[ABCc])(?![A-Za-z:])(?<name>.*)$",
+        RegexOptions.Singleline);
 
-    private static readonly HashSet<string> s_PassivePrefix = new HashSet<string>
+    // 奥義カウント。アイコンが "@" "G" "C" "e" などの文字として認識されることがある
+    private static readonly Regex s_SpecialCountRegex = new(@"^(?:@|33|[23]|[GCe])\s*(?<count>\d)$");
+
+    private static readonly string[] s_SpecialPrefix =
     {
-        "C", "※", "◎", "ご", "F"
-    };
-    private static string[] s_SpecialPrefix =
-    {
-        "多", "ご", "巴", "&", "ら"
+        "多", "ご", "巴", "&", "ら", "3", "'"
     };
 
     public static List<SkillInfo> ExtractSkillInfos(List<ExtractedMessage> messages)
@@ -267,83 +264,22 @@ public static class SkillInfoExtractor
                 // 射程と説明文が同じ文章にある場合、2行目以降を説明文として扱う
                 text = string.Join(Environment.NewLine, lines.Skip(1));
             }
-            else if (
-                text.EndsWithNumber() &&
-                (
-                text.StartsWith("@") ||
-                text.StartsWith("33") ||
-                text.StartsWith("3") ||
-                text.StartsWith("G")
-                ))
-            {
-                // 奥義カウント
-                var specialCountText = text.Replace("@", "").Replace("33", "").Replace("G", "").Trim();
-                if (specialCountText.Length == 2 && specialCountText.StartsWith("3"))
-                {
-                    specialCountText = specialCountText.Substring(1);
-                }
-
-                if (int.TryParse(specialCountText, out var specialCount))
-                {
-                    skillInfo = skillInfo with
-                    {
-                        count = specialCount,
-                        type = "奥義"
-                    };
-                }
-                continue;
-            }
-            else if (text.StartsWith("A"))
+            else if (s_SpecialCountRegex.Match(text) is { Success: true } countMatch)
             {
                 skillInfo = skillInfo with
                 {
-                    name = text.Substring(1).Trim(),
-                    type = "パッシブA"
+                    count = int.Parse(countMatch.Groups["count"].Value),
+                    type = "奥義"
                 };
                 continue;
             }
-            else if (s_PassivePrefix.Any(x => text.StartsWith(x + "A")))
+            else if (s_PassiveNameRegex.Match(text) is { Success: true } passiveMatch
+                && (isOneLine || !passiveMatch.Groups["icon"].Success))
             {
                 skillInfo = skillInfo with
                 {
-                    name = text.Substring(2).Trim(),
-                    type = "パッシブA"
-                };
-                continue;
-            }
-            else if (text.StartsWith("B"))
-            {
-                skillInfo = skillInfo with
-                {
-                    name = text.Substring(1).Trim(),
-                    type = "パッシブB"
-                };
-                continue;
-            }
-            else if (s_PassivePrefix.Any(x => text.StartsWith(x + "B")))
-            {
-                skillInfo = skillInfo with
-                {
-                    name = text.Substring(2).Trim(),
-                    type = "パッシブB"
-                };
-                continue;
-            }
-            else if (text.StartsWith("C") || text.StartsWith("c"))
-            {
-                skillInfo = skillInfo with
-                {
-                    name = text.Substring(1).Trim(),
-                    type = "パッシブC"
-                };
-                continue;
-            }
-            else if (s_PassivePrefix.Any(x => text.StartsWith(x + "C") || text.StartsWith(x + "c")))
-            {
-                skillInfo = skillInfo with
-                {
-                    name = text.Substring(2).Trim(),
-                    type = "パッシブC"
+                    name = passiveMatch.Groups["name"].Value.Trim(),
+                    type = "パッシブ" + passiveMatch.Groups["slot"].Value.ToUpperInvariant()
                 };
                 continue;
             }

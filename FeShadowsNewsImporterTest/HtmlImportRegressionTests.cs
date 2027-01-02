@@ -1,7 +1,7 @@
 using FeShadowsNewsImporter;
 using Microsoft.Data.Sqlite;
 
-namespace FehDialogExtractorTest;
+namespace FeShadowsNewsImporterTest;
 
 [TestClass]
 public class HtmlImportRegressionTests
