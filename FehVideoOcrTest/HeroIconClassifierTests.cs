@@ -1,0 +1,98 @@
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using FehVideoOcr;
+
+namespace FehVideoOcrTest;
+
+[TestClass]
+public class HeroIconClassifierTests
+{
+    /// <summary>
+    /// 実際のキャプチャ画像のアイコンを差し替え、全種類のアイコンを取り違えないことを確認する。
+    /// </summary>
+    [TestMethod]
+    [DataRow(1.0f)]
+    [DataRow(0.75f)]
+    public void Classify_DistinguishesAllIcons(float captureScale)
+    {
+        var resources = Path.Combine(AppContext.BaseDirectory, "Resources");
+        var weapons = Directory.GetFiles(Path.Combine(resources, "WeaponTypeIcons"), "*.png");
+        var moves = Directory.GetFiles(Path.Combine(resources, "MoveTypeIcons"), "*.png");
+        Assert.HasCount(24, weapons);
+        Assert.HasCount(4, moves);
+
+        var capturePath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "../../../Resources/HeroImages/capture-20260808-0838-51-320.png"));
+        // 「クロム」の文字の範囲
+        var nameBounds = new RectangleF(140 * captureScale, 644 * captureScale, 233 * captureScale, 72 * captureScale);
+        var path = Path.Combine(Path.GetTempPath(), $"feh-icon-test-{Guid.NewGuid():N}.png");
+        using var classifier = new HeroIconClassifier();
+        try
+        {
+            for (var i = 0; i < weapons.Length; i++)
+            {
+                var weapon = weapons[i];
+                var move = moves[i % moves.Length];
+                SaveComposite(capturePath, weapon, move, captureScale, path);
+
+                var result = classifier.Classify(path, nameBounds);
+
+                Console.WriteLine($"{Path.GetFileName(weapon)}, {Path.GetFileName(move)}: {result}");
+                Assert.AreEqual(GetWeaponType(weapon), result.Weapon.Type, weapon);
+                Assert.AreEqual(GetMoveType(move), result.Move.Type, move);
+                Assert.IsGreaterThan(0.8, result.Weapon.Score, weapon);
+                Assert.IsGreaterThan(0.8, result.Move.Score, move);
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    private static void SaveComposite(string capturePath, string weaponPath, string movePath, float scale, string outputPath)
+    {
+        using var capture = new Bitmap(capturePath);
+        using var source = new Bitmap(capture);
+        using var weapon = new Bitmap(weaponPath);
+        using var move = new Bitmap(movePath);
+        using (var graphics = Graphics.FromImage(capture))
+        {
+            graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            // 元のアイコンを右隣の背景で消してから重ねる
+            graphics.DrawImage(source, new Rectangle(390, 630, 50, 100), new Rectangle(440, 630, 50, 100), GraphicsUnit.Pixel);
+            graphics.DrawImage(weapon, new Rectangle(395, 636, 39, 40));
+            graphics.DrawImage(move, new Rectangle(396, 685, 36, 36));
+        }
+        using var resized = new Bitmap(capture, (int)(capture.Width * scale), (int)(capture.Height * scale));
+        resized.Save(outputPath);
+    }
+
+    private static string GetWeaponType(string path)
+    {
+        var parts = Path.GetFileNameWithoutExtension(path).Split('_');
+        var color = parts[0] switch { "Red" => "赤", "Blue" => "青", "Green" => "緑", _ => "" };
+        return parts[1] switch
+        {
+            "Sword" => "剣",
+            "Lance" => "槍",
+            "Axe" => "斧",
+            "Staff" => "杖",
+            "Tome" => (color == "" ? "無" : color) + "魔",
+            "Breath" => (color == "" ? "無" : color) + "竜",
+            "Beast" => color + "獣",
+            "Bow" => color + "弓",
+            "Dagger" => color + "暗器",
+            _ => throw new ArgumentException(path),
+        };
+    }
+
+    private static string GetMoveType(string path) => Path.GetFileNameWithoutExtension(path) switch
+    {
+        "MoveType-Infantry" => "歩行",
+        "MoveType-Armor" => "重装",
+        "MoveType-Caverly" => "騎馬",
+        "MoveType-Flier" => "飛行",
+        _ => throw new ArgumentException(path),
+    };
+}

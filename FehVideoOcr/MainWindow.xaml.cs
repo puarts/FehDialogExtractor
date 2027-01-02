@@ -203,6 +203,80 @@ public partial class MainWindow : Window
         finally { EndWork(); }
     }
 
+    private async void Hero_Click(object sender, RoutedEventArgs e)
+    {
+        var folder = SelectFolder("キャラクター紹介画像のフォルダを選択してください");
+        if (folder == null) return;
+        var dialog = new OpenFileDialog { Filter = "SQLite Database|*.sqlite3;*.db;*.sqlite|All Files|*.*", Title = "登録先の既存英雄DBを選択してください", CheckFileExists = true };
+        if (dialog.ShowDialog(this) != true || !BeginWork()) return;
+        var databasePath = dialog.FileName;
+        try
+        {
+            IProgress<string> progress = new Progress<string>(Log);
+            var (results, addedCount) = await Task.Run(() =>
+            {
+                var results = new List<string>();
+                var addedCount = 0;
+                using var classifier = new HeroIconClassifier();
+                // 補正に使うDBは、登録先と同じフォルダから探す
+                var referenceDirectory = Path.GetDirectoryName(databasePath)!;
+                foreach (var name in new[] { HeroReferenceData.StaffFileName, HeroReferenceData.OriginalHeroesFileName })
+                {
+                    if (!File.Exists(Path.Combine(referenceDirectory, name)))
+                        progress.Report($"{name} が登録先と同じフォルダにないため、これを使った補正は行いません。");
+                }
+                var referenceData = HeroReferenceData.Load(referenceDirectory);
+                foreach (var path in Directory.EnumerateFiles(folder, "*.png"))
+                {
+                    progress.Report($"処理中: {path}");
+                    var hero = HeroInfoExtractor.ExtractHeroInfo(path, classifier, referenceData);
+                    if (hero == null)
+                    {
+                        progress.Report("キャラクター紹介画像ではないためスキップしました。");
+                        continue;
+                    }
+                    var notes = hero.Notes.ToList();
+                    if (hero.Origins.Count == 0)
+                    {
+                        hero = hero with { Origins = HeroInfoExtractor.EstimateOriginsFromSqlite3Db(hero, databasePath) };
+                        notes.Add(hero.Origins.Count == 0 ? "出典: 判定できませんでした" : "出典: 登録済みの同名・同CVの英雄から推定");
+                    }
+                    var sameTypeHeroes = HeroInfoExtractor.FindSameTypeHeroes(hero, databasePath);
+                    string status;
+                    if (hero.WeaponType == "" || hero.MoveType == "")
+                        status = "未登録（アイコンを判定できませんでした）";
+                    else if (HeroInfoExtractor.AddHeroToSqlite3Db(hero, databasePath))
+                    {
+                        status = "登録";
+                        if (sameTypeHeroes.Count > 0)
+                            notes.Add($"重複の確認: 名前・武器種・移動タイプが同じ英雄がいます（{string.Join("、", sameTypeHeroes)}）");
+                        addedCount++;
+                    }
+                    else
+                        status = "登録済みのためスキップ";
+                    progress.Report($"{hero.PureName}: {status}");
+                    results.Add(string.Join(Environment.NewLine, (string[])[
+                        $"{hero.PureName}: {status}",
+                        $"出典: {string.Join("、", hero.Origins)}",
+                        $"属性: {hero.Color}",
+                        $"武器種: {hero.WeaponType}",
+                        $"移動タイプ: {hero.MoveType}",
+                        $"CV: {string.Join("、", hero.Cvs)}",
+                        $"イラスト: {string.Join("、", hero.Illustrators)}",
+                        .. notes.Select(x => $"※ {x}")]));
+                }
+                return (results, addedCount);
+            });
+            ResultBox.Text = string.Join(Environment.NewLine + Environment.NewLine, results);
+            Log($"英雄登録処理完了: {results.Count}件検出、{addedCount}件登録");
+        }
+        catch (Exception exception)
+        {
+            Log($"英雄登録に失敗しました: {exception.Message}");
+        }
+        finally { EndWork(); }
+    }
+
     private void BrowseOutput_Click(object sender, RoutedEventArgs e)
     {
         var folder = SelectFolder("キャプチャ画像の保存先を選択してください");
@@ -230,14 +304,14 @@ public partial class MainWindow : Window
     {
         if (_isBusy) return false;
         _isBusy = true;
-        ExtractButton.IsEnabled = FolderOcrButton.IsEnabled = SkillButton.IsEnabled = false;
+        ExtractButton.IsEnabled = FolderOcrButton.IsEnabled = SkillButton.IsEnabled = HeroButton.IsEnabled = false;
         return true;
     }
 
     private void EndWork()
     {
         _isBusy = false;
-        ExtractButton.IsEnabled = FolderOcrButton.IsEnabled = SkillButton.IsEnabled = true;
+        ExtractButton.IsEnabled = FolderOcrButton.IsEnabled = SkillButton.IsEnabled = HeroButton.IsEnabled = true;
     }
 
     private void AppendResult(string text)

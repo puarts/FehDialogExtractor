@@ -21,6 +21,7 @@
             <Button x:Name="ExtractButton" Margin="0,0,8,4" Padding="10,4" Content="表示画面からテキスト抽出" Click="Extract_Click" />
             <Button x:Name="FolderOcrButton" Margin="0,0,8,4" Padding="10,4" Content="画像フォルダからテキスト抽出..." Click="FolderOcr_Click" />
             <Button x:Name="SkillButton" Margin="0,0,8,4" Padding="10,4" Content="スキル登録..." Click="Skill_Click" />
+            <Button x:Name="HeroButton" Margin="0,0,8,4" Padding="10,4" Content="英雄登録..." Click="Hero_Click" />
         </WrapPanel>
         <Grid Grid.Row="2">
             <Grid.ColumnDefinitions>

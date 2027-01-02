@@ -20,7 +20,7 @@ dotnet test FehVideoOcrTest --filter "FullyQualifiedName~SkillDatabaseTests"
 dotnet test FehOcr.CommonTest --filter "Name=CalculateCorrelation_UsesRequestedSampling"
 
 # Fast, offline tests only
-dotnet test FehDialogExtractor.slnx --filter "FullyQualifiedName!~OcrServiceTests&FullyQualifiedName!~ApplicationOcrTests&Name!=TestHtmlToDatabase"
+dotnet test FehDialogExtractor.slnx --filter "FullyQualifiedName!~OcrServiceTests&FullyQualifiedName!~HeroI&FullyQualifiedName!~ApplicationOcrTests&Name!=TestHtmlToDatabase"
 ```
 
 There is no separate lint step. The build currently emits many known warnings (NU1603, NU1701, MSB3270, nullable).
@@ -34,6 +34,7 @@ The `SnippingToolOcr/` folder in this repository is a copy of that modified sour
 ### Tests that depend on the machine
 
 - `OcrServiceTests.SnippingToolOcrTest` (FehVideoOcrTest) compares real OCR output for images in `FehVideoOcrTest/Resources` with exact strings, so results vary with the installed Snipping Tool's OCR model.
+- `HeroInfoExtractorTests` (FehVideoOcrTest) also uses real OCR, and a temporary copy of `FehVideoOcrTest/Resources/feh-heroes.sqlite3`.
 - `OcrServiceTests.SnippingToolOcrTest2` (FehVideoOcrTest) reads a hard-coded capture folder under `FehDialogExtractor/bin/Debug`.
 - `ApplicationOcrTests.AzureVisionOcrTest` (FehDialogExtractorTest) needs the git-ignored `FehDialogExtractor/azurevision.json` (`Endpoint`, `ApiKey`). The API call itself is compiled out.
 - `ApplicationOcrTests.ExtractSampleImage_ReturnsTextOrEmpty` (FehDialogExtractorTest) downloads `jpn.traineddata` when it is missing. It uses `SampleImage2.jpg` from `FehOcr.CommonTest/Resources`.
@@ -68,6 +69,16 @@ Namespaces do not follow projects: `OcrService` (in `FehOcr.Common`) and `SkillI
 5. `ExtractSkillInfos` is a state machine over messages that recognises might, range, special count and passive A/B/C icons, including the characters those icons are commonly misread as.
 
 OCR accuracy fixes usually mean adding to these tables and prefix sets; each entry affects every image, so rerun `SnippingToolOcrTest`.
+
+### Hero extraction (FehVideoOcr)
+
+`HeroInfoExtractor` finds the `CV:` and `イラスト:` lines by OCR and takes the larger line just above `CV:` as the name; images missing any of these are not hero images. `HeroIconClassifier` then searches the area right of the name for weapon and move icons, using masked multi-scale template matching (Emgu.CV) against `FehVideoOcr/Resources/*Icons`. Sizes are normalized by the height of the name text because capture and icon sizes are unrelated.
+
+`HeroOriginDetector` reads the game title logos at the top. Their subtitles are tiny and misread in consistent ways (覚醒 → 党醒), so it re-reads an enlarged crop and picks the known title with the most matching characters, returning nothing when titles cannot be told apart. New games must be added to its tables. When no logo is readable, the origin comes from `HeroReferenceData` if the character's series decide it, then from `EstimateOriginsFromSqlite3Db` (registered heroes with the same name and voice actor).
+
+`HeroReferenceData` corrects OCR results using `feh-staff.sqlite3` and `feh-original_heroes.sqlite3` in the same folder as the target database; both are optional. New staff may be unregistered, so a name is only replaced when exactly one registered name is close enough, and staff names under 4 characters are never replaced (近藤唯 and 近藤隆 are different people). Anything else becomes an entry in `HeroInfo.Notes`. `series` and `origin` spell some titles differently (外伝 → Echoes).
+
+`pure_name`, `illustrator` and `cv` are stored as `|a|b|`. `name` gets the recognised name as a placeholder because the image does not show the full one. The colour goes in the `type` column and is derived from `weapon_type`. `origin` is `a|b` without outer bars. Duplicates are detected by `pure_name` (with or without 男/女), `weapon_type`, `move_type` and the first illustrator. The illustrator is needed because over 100 groups of alternate versions share the other three; later illustrators drew resplendent costumes and are ignored.
 
 ### Databases
 

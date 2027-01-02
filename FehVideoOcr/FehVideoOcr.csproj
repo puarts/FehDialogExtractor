@@ -9,5 +9,13 @@
   <ItemGroup>
     <ProjectReference Include="..\FehOcr.Common\FehOcr.Common.csproj" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+    <PackageReference Include="Emgu.CV" Version="4.13.0.5924" />
+    <PackageReference Include="Emgu.CV.runtime.windows" Version="4.13.0.5924" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="Resources\**\*.png">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <InternalsVisibleTo Include="FehVideoOcrTest" />
   </ItemGroup>
 </Project>

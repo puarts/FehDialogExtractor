@@ -1,0 +1,255 @@
+using FehVideoOcr;
+using Microsoft.Data.Sqlite;
+using SnippingToolOcr;
+
+namespace FehVideoOcrTest;
+
+[TestClass]
+public class HeroInfoExtractorTests
+{
+    private static readonly string s_resourceDirectory =
+        Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../Resources"));
+
+    private static readonly (string Image, string DbName)[] s_heroes =
+    [
+        ("capture-20260808-0838-51-320.png", "浴衣クロム"),
+        ("capture-20260808-0842-16-531.png", "浴衣マルス"),
+        ("capture-20260808-0906-56-384.png", "浴衣シーダ"),
+        ("capture-20260808-0949-36-899.png", "浴衣ルフレ"),
+    ];
+
+    [TestMethod]
+    [DataRow("capture-20260808-0838-51-320.png", "クロム", "kuren", "杉田智和", "槍", "騎馬", "青", "覚醒")]
+    [DataRow("capture-20260808-0842-16-531.png", "マルス", "麻谷知世", "緑川光|小林ゆう", "剣", "歩行", "赤", "紋章の謎|覚醒")]
+    [DataRow("capture-20260808-0906-56-384.png", "シーダ", "いちかわはる", "早見沙織", "緑魔", "飛行", "緑", "紋章の謎")]
+    // このロゴは「覚醒」がつぶれていて読めないため、出典は空になる
+    [DataRow("capture-20260808-0949-36-899.png", "ルフレ", "あいを", "沢城みゆき", "無魔", "飛行", "無", "")]
+    public void ExtractHeroInfo_ReadsTextAndIcons(
+        string image, string pureName, string illustrators, string cvs, string weaponType, string moveType,
+        string color, string origins)
+    {
+        using var classifier = new HeroIconClassifier();
+        var hero = HeroInfoExtractor.ExtractHeroInfo(GetImagePath(image), classifier);
+
+        Assert.IsNotNull(hero);
+        Assert.AreEqual(pureName, hero.PureName);
+        Assert.AreEqual(illustrators, string.Join('|', hero.Illustrators));
+        Assert.AreEqual(cvs, string.Join('|', hero.Cvs));
+        Assert.AreEqual(weaponType, hero.WeaponType);
+        Assert.AreEqual(moveType, hero.MoveType);
+        Assert.AreEqual(color, hero.Color);
+        Assert.AreEqual(origins, string.Join('|', hero.Origins));
+    }
+
+    [TestMethod]
+    public void ExtractHeroInfo_ReturnsNullForSkillImage()
+    {
+        using var classifier = new HeroIconClassifier();
+        Assert.IsNull(HeroInfoExtractor.ExtractHeroInfo(
+            Path.Combine(s_resourceDirectory, "SkillDesc-01", "SkillDesc-00.png"), classifier));
+    }
+
+    [TestMethod]
+    public void AddHeroToSqlite3Db_RestoresDeletedHeroesAndSkipsRegisteredOnes()
+    {
+        using var classifier = new HeroIconClassifier();
+        var heroes = s_heroes
+            .Select(x => (x.DbName, Info: HeroInfoExtractor.ExtractHeroInfo(GetImagePath(x.Image), classifier)!))
+            .ToList();
+
+        var path = Path.Combine(Path.GetTempPath(), $"feh-hero-test-{Guid.NewGuid():N}.sqlite3");
+        try
+        {
+            File.Copy(Path.Combine(s_resourceDirectory, "feh-heroes.sqlite3"), path);
+            using var connection = new SqliteConnection($"Data Source={path}");
+            connection.Open();
+
+            foreach (var (dbName, extracted) in heroes)
+            {
+                var info = extracted;
+                // 登録済みのデータは重複登録しない
+                Assert.IsFalse(HeroInfoExtractor.AddHeroToSqlite3Db(info, path), dbName);
+
+                var expected = ReadHero(connection, dbName);
+                using (var delete = connection.CreateCommand())
+                {
+                    delete.CommandText = "DELETE FROM heroes WHERE name = @name";
+                    delete.Parameters.AddWithValue("@name", dbName);
+                    Assert.AreEqual(1, delete.ExecuteNonQuery());
+                }
+
+                // ロゴから出典を読めない場合は、残っている同名・同CVの英雄から補う
+                if (info.Origins.Count == 0)
+                    info = info with { Origins = HeroInfoExtractor.EstimateOriginsFromSqlite3Db(info, path) };
+
+                // 同名の別バージョンが残っていても登録できる
+                Assert.IsTrue(HeroInfoExtractor.AddHeroToSqlite3Db(info, path), dbName);
+                Assert.IsFalse(HeroInfoExtractor.AddHeroToSqlite3Db(info, path), dbName);
+
+                using var command = connection.CreateCommand();
+                command.CommandText = "SELECT name, pure_name, illustrator, cv, weapon_type, move_type, type, origin FROM heroes ORDER BY id DESC LIMIT 1";
+                using var reader = command.ExecuteReader();
+                Assert.IsTrue(reader.Read());
+                Assert.AreEqual(info.PureName, reader.GetString(0));
+                Assert.AreEqual($"|{info.PureName}|", reader.GetString(1));
+                // pure_name は手動で補正されることがあるため、それ以外の列を既存データと比べる
+                Assert.AreEqual(string.Join(", ", expected), string.Join(", ", Enumerable.Range(2, 6).Select(reader.GetString)), dbName);
+            }
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [TestMethod]
+    public void AddHeroToSqlite3Db_DistinguishesVersionsByIllustrator()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"feh-hero-test-{Guid.NewGuid():N}.sqlite3");
+        try
+        {
+            File.Copy(Path.Combine(s_resourceDirectory, "feh-heroes.sqlite3"), path);
+            // シグルド・伝承シグルド・総選挙シグルドは、名前・武器種・移動タイプがすべて同じ
+            var hero = new HeroInfo("シグルド", ["新しい絵師"], ["森川智之"], "剣", "騎馬");
+            CollectionAssert.IsSubsetOf(
+                new[] { "シグルド", "伝承シグルド", "総選挙シグルド" }, HeroInfoExtractor.FindSameTypeHeroes(hero, path).ToArray());
+            Assert.IsTrue(HeroInfoExtractor.AddHeroToSqlite3Db(hero, path));
+
+            // CVの読み方が違っても登録済みとみなす
+            Assert.IsFalse(HeroInfoExtractor.AddHeroToSqlite3Db(hero with { Cvs = ["森川智乏"] }, path));
+            // 神装のイラストレーターが追加されている場合や、全角・半角が違う場合も登録済みとみなす
+            Assert.IsFalse(HeroInfoExtractor.AddHeroToSqlite3Db(new HeroInfo("セルジュ", ["ワダサチコ"], ["x"], "斧", "飛行"), path));
+            Assert.IsFalse(HeroInfoExtractor.AddHeroToSqlite3Db(new HeroInfo("サーリャ", ["ＺＩＳ"], ["x"], "赤魔", "歩行"), path));
+            // 性別を補った pure_name とも一致する
+            Assert.IsFalse(HeroInfoExtractor.AddHeroToSqlite3Db(new HeroInfo("カムイ", ["bthx"], ["x"], "青竜", "歩行"), path));
+            // 神装のイラストレーター（サーリャのＫｅＧ）が描いた別バージョンは、新しい英雄として登録する
+            Assert.IsTrue(HeroInfoExtractor.AddHeroToSqlite3Db(new HeroInfo("サーリャ", ["KeG"], ["x"], "赤魔", "歩行"), path));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [TestMethod]
+    public void FindTitle_UsesCharacterOriginsWhenAmbiguous()
+    {
+        Assert.AreEqual("封印の剣", HeroOriginDetector.FindTitle(["口口の剣"], ["封印の剣"]).Origin);
+        Assert.AreEqual("", HeroOriginDetector.FindTitle(["口口の剣"], ["封印の剣", "烈火の剣"]).Origin);
+        // はっきり読めた場合はロゴを優先する
+        Assert.AreEqual("烈火の剣", HeroOriginDetector.FindTitle(["烈火の剣"], ["封印の剣"]).Origin);
+    }
+
+    [TestMethod]
+    public void Color_MatchesAllRegisteredHeroes()
+    {
+        using var connection = OpenHeroDatabase();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT DISTINCT weapon_type, type FROM heroes";
+        using var reader = command.ExecuteReader();
+        var count = 0;
+        while (reader.Read())
+        {
+            var weaponType = reader.GetString(0);
+            Assert.AreEqual(reader.GetString(1), new HeroInfo("", [], [], weaponType).Color, weaponType);
+            count++;
+        }
+        Assert.AreEqual(24, count);
+    }
+
+    [TestMethod]
+    [DataRow("ルフレ", "沢城みゆき", "覚醒")]
+    [DataRow("サナキ", "存在しない声優", "")]
+    public void EstimateOriginsFromSqlite3Db_UsesSameNameAndCv(string name, string cv, string expected)
+    {
+        var origins = HeroInfoExtractor.EstimateOriginsFromSqlite3Db(
+            new HeroInfo(name, [], [cv]), Path.Combine(s_resourceDirectory, "feh-heroes.sqlite3"));
+        Assert.AreEqual(expected, string.Join('|', origins));
+    }
+
+    [TestMethod]
+    [DataRow("生!党醒", "覚醒")]
+    [DataRow("故章の器", "紋章の謎")]
+    [DataRow("新・紋章の謎", "新・紋章の謎")]
+    [DataRow("烈大の剣", "烈火の剣")]
+    [DataRow("口口の剣", "")] // 封印の剣と烈火の剣を区別できない
+    [DataRow("ファイアーエムフレム", "")]
+    [DataRow("FIREEMBLEM", "")]
+    [DataRow("FIRE EMBLEM if", "if")]
+    [DataRow("FIRE EMBLEM Echoes", "Echoes")]
+    [DataRow("無双 風花雪月", "無双 風花雪月")]
+    [DataRow("招花完维安控气常歸", "")]
+    public void FindTitle_CorrectsMisreadTitles(string text, string expected)
+    {
+        Assert.AreEqual(expected, HeroOriginDetector.FindTitle([text]).Origin);
+    }
+
+    [TestMethod]
+    public void FindTitle_RecognizesEveryOriginInDatabase()
+    {
+        using var connection = OpenHeroDatabase();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT DISTINCT origin FROM heroes WHERE origin <> '' AND origin NOT LIKE '%|%'";
+        using var reader = command.ExecuteReader();
+        var count = 0;
+        while (reader.Read())
+        {
+            var origin = reader.GetString(0);
+            Assert.AreEqual(origin, HeroOriginDetector.FindTitle([origin]).Origin);
+            count++;
+        }
+        Assert.IsGreaterThan(10, count);
+    }
+
+    [TestMethod]
+    public void AddHeroToSqlite3Db_RejectsUnknownIcon()
+    {
+        Assert.ThrowsExactly<ArgumentException>(() =>
+            HeroInfoExtractor.AddHeroToSqlite3Db(new HeroInfo("マルス", ["絵師"], ["声優"], "剣", ""), "unused.sqlite3"));
+    }
+
+    [TestMethod]
+    public void ParseLines_HandlesInlineWithAndSpaces()
+    {
+        var result = HeroInfoExtractor.ParseLines(
+        [
+            CreateLine("ファイアーエムブレム", 10, 30),
+            CreateLine("マ ル ス", 100, 160),
+            CreateLine("CV：緑川 光 with 小林ゆう", 200, 230),
+            CreateLine("イラスト：Daisuke Izuka", 250, 280),
+        ]);
+
+        Assert.IsNotNull(result);
+        var hero = result.Value.Hero;
+        Assert.AreEqual("マルス", hero.PureName);
+        CollectionAssert.AreEqual(new[] { "緑川光", "小林ゆう" }, hero.Cvs.ToArray());
+        CollectionAssert.AreEqual(new[] { "Daisuke Izuka" }, hero.Illustrators.ToArray());
+        Assert.AreEqual(100, result.Value.NameBounds.Top);
+    }
+
+    private static string GetImagePath(string image) => Path.Combine(s_resourceDirectory, "HeroImages", image);
+
+    private static SqliteConnection OpenHeroDatabase()
+    {
+        var connection = new SqliteConnection($"Data Source={Path.Combine(s_resourceDirectory, "feh-heroes.sqlite3")};Mode=ReadOnly");
+        connection.Open();
+        return connection;
+    }
+
+    private static string[] ReadHero(SqliteConnection connection, string name)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT illustrator, cv, weapon_type, move_type, type, origin FROM heroes WHERE name = @name";
+        command.Parameters.AddWithValue("@name", name);
+        using var reader = command.ExecuteReader();
+        Assert.IsTrue(reader.Read());
+        return Enumerable.Range(0, 6).Select(reader.GetString).ToArray();
+    }
+
+    private static Line CreateLine(string text, float top, float bottom) => new()
+    {
+        Text = text, X1 = 0, Y1 = top, X2 = 200, Y2 = top, X3 = 200, Y3 = bottom, X4 = 0, Y4 = bottom,
+    };
+}
