@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Text.RegularExpressions;
+using FehDialogExtractor.Sevices;
 using Microsoft.Data.Sqlite;
 using SnippingToolOcr;
 
@@ -35,6 +36,9 @@ public sealed record HeroInfo(
     /// <summary>原作タイトル。判定できなかった場合は空。</summary>
     public IReadOnlyList<string> Origins { get; init; } = [];
 
+    /// <summary>習得するスキルの名前。武器・補助・奥義・A・B・Cの順。</summary>
+    public IReadOnlyList<string> Skills { get; init; } = [];
+
     /// <summary>名前を確実に読み取れたかどうか。false の場合はDBに登録しない。</summary>
     public bool IsNameReliable { get; init; } = true;
 
@@ -53,8 +57,20 @@ public sealed record HeroInfo(
     };
 }
 
+/// <summary>1人の英雄に使った画像とその情報。Hero が null で Skills がある場合は、紹介画像を読み取れなかった英雄のスキル。</summary>
+public sealed record HeroScene(IReadOnlyList<string> Paths, HeroInfo? Hero)
+{
+    public IReadOnlyList<HeroSkill> Skills { get; init; } = [];
+}
+
 /// <summary>登録済みの英雄。Illustrator は1人目だけを入れる。</summary>
-public sealed record RegisteredHero(string Name, string Epithet, string Illustrator);
+public sealed record RegisteredHero(string Name, string Epithet, string Illustrator)
+{
+    public long Id { get; init; }
+
+    /// <summary>DBの skills 列の値（「|武器|奥義|」など）。未登録の場合は空。</summary>
+    public string Skills { get; init; } = "";
+}
 
 public static partial class HeroInfoExtractor
 {
@@ -79,9 +95,10 @@ public static partial class HeroInfoExtractor
 
     /// <summary>
     /// 表示順に並んだ画像から英雄を抽出する。同じ英雄の紹介画像が続く場合は、読み取り結果の多数決で1人にまとめる。
-    /// 二つ名は紹介画像に載らないため、その直前の画像から読み取る。紹介画像でない画像の Hero は null になる。
+    /// 二つ名は紹介画像に載らないため直前の画像から、スキルは次の英雄までに表示される「習得可能スキル」の画像から読み取る。
+    /// 使わなかった画像は Hero が null、Skills が空になる。
     /// </summary>
-    public static IEnumerable<(IReadOnlyList<string> Paths, HeroInfo? Hero)> ExtractHeroInfos(
+    public static IEnumerable<HeroScene> ExtractHeroInfos(
         IEnumerable<string> imagePaths, HeroIconClassifier classifier, HeroReferenceData? referenceData = null)
     {
         var ocr = new Ocr();
@@ -90,34 +107,67 @@ public static partial class HeroInfoExtractor
 
         var tracker = new HeroEpithetTracker();
         var images = new List<HeroImage>();
+        var skillPaths = new List<string>();
+        var skills = new List<HeroSkill>();
+        HeroInfo? hero = null;
 
-        (IReadOnlyList<string>, HeroInfo?) CompleteHero()
+        HeroInfo CreateHero()
         {
-            var hero = MergeImages(images, ocr, referenceData);
-            var paths = images.Select(x => x.Path).ToList();
+            var merged = MergeImages(images, ocr, referenceData);
+            return merged with { Epithet = tracker.GetEpithet(merged.PureName) };
+        }
+
+        // 紹介画像がない場合は、スキルだけを返す
+        HeroScene CompleteHero()
+        {
+            var result = images.Count == 0 ? null : hero ?? CreateHero();
+            var merged = HeroSkillReader.Merge(skills);
+            string[] paths = [.. images.Select(x => x.Path), .. skillPaths];
             images.Clear();
-            return (paths, hero with { Epithet = tracker.GetEpithet(hero.PureName) });
+            skillPaths.Clear();
+            skills.Clear();
+            hero = null;
+            return new HeroScene(paths, result is null ? null : result with { Skills = merged.Select(x => x.Name).ToList() })
+            {
+                Skills = merged,
+            };
         }
 
         foreach (var path in imagePaths)
         {
             var lines = ocr.ConvertToText(path);
-            var image = ReadImage(path, lines, ocr, classifier);
-            if (images.Count > 0 && (image is null || !IsSameHero(images, image)))
-                yield return CompleteHero();
-            if (image is null)
+            if (ReadImage(path, lines, ocr, classifier) is { } image)
             {
-                tracker.AddOtherImage(HeroEpithetReader.Read(path, lines, ocr));
-                yield return ([path], null);
-            }
-            else
-            {
+                if (skillPaths.Count > 0 || (images.Count > 0 && !IsSameHero(images, image)))
+                    yield return CompleteHero();
                 images.Add(image);
+                hero = null;
+                continue;
             }
+
+            // 二つ名は次の英雄のものに変わることがあるので、紹介画像が終わった時点で決める
+            if (images.Count > 0)
+                hero ??= CreateHero();
+            if (SkillInfoExtractor.IsSkillInfoImage(lines))
+            {
+                var newSkills = HeroSkillReader.Read(path, lines, ocr, referenceData);
+                // 武器が2つあれば、紹介画像を認識できなかった別の英雄のスキル
+                if (HasOtherWeapon(skills, newSkills))
+                    yield return CompleteHero();
+                skills.AddRange(newSkills);
+                skillPaths.Add(path);
+                continue;
+            }
+            tracker.AddOtherImage(HeroEpithetReader.Read(path, lines, ocr));
+            yield return new HeroScene([path], null);
         }
-        if (images.Count > 0)
+        if (images.Count > 0 || skillPaths.Count > 0)
             yield return CompleteHero();
     }
+
+    private static bool HasOtherWeapon(IReadOnlyList<HeroSkill> skills, IReadOnlyList<HeroSkill> newSkills) =>
+        skills.FirstOrDefault(x => x.Type == "武器") is { } weapon
+        && newSkills.Any(x => x.Type == "武器" && !HeroSkillReader.IsSameSkill(weapon, x));
 
     /// <summary>1枚の紹介画像から読み取った、補正前の情報。</summary>
     internal sealed record HeroImage(
@@ -276,8 +326,8 @@ public static partial class HeroInfoExtractor
 
         using var command = connection.CreateCommand();
         command.CommandText = """
-            INSERT INTO heroes (name, pure_name, epithet, illustrator, cv, weapon_type, move_type, type, origin, special_type, how_to_get)
-            VALUES (@name, @pureName, @epithet, @illustrator, @cv, @weaponType, @moveType, @type, @origin, @specialType, @howToGet)
+            INSERT INTO heroes (name, pure_name, epithet, illustrator, cv, weapon_type, move_type, type, origin, special_type, how_to_get, skills)
+            VALUES (@name, @pureName, @epithet, @illustrator, @cv, @weaponType, @moveType, @type, @origin, @specialType, @howToGet, @skills)
             """;
         command.Parameters.AddWithValue("@name", hero.Name);
         command.Parameters.AddWithValue("@pureName", ToDbList([hero.PureName]));
@@ -290,6 +340,34 @@ public static partial class HeroInfoExtractor
         command.Parameters.AddWithValue("@origin", string.Join('|', hero.Origins));
         command.Parameters.AddWithValue("@specialType", hero.Season == "" ? DBNull.Value : ToDbList([hero.SeasonalKind + hero.Season]));
         command.Parameters.AddWithValue("@howToGet", hero.Season == "" ? DBNull.Value : hero.SeasonalKind + "英雄ガチャ");
+        command.Parameters.AddWithValue("@skills", hero.Skills.Count == 0 ? DBNull.Value : ToDbList(hero.Skills));
+        return command.ExecuteNonQuery() > 0;
+    }
+
+    /// <summary>抽出したスキルのうち、登録済みの英雄の skills 列にないものを返す。</summary>
+    public static IReadOnlyList<string> GetUnregisteredSkills(HeroInfo hero, RegisteredHero registered)
+    {
+        var names = registered.Skills.Split('|').Select(HeroReferenceData.NormalizeSkillName).ToHashSet();
+        return hero.Skills.Where(x => !names.Contains(HeroReferenceData.NormalizeSkillName(x))).ToList();
+    }
+
+    /// <summary>
+    /// 登録済みの英雄の skills 列が空の場合だけ、抽出したスキルを書き込む。
+    /// 登録済みの値には、動画の後で追加されたスキルなど手動で補ったものがあるので上書きしない。
+    /// </summary>
+    /// <returns>書き込んだ場合は true。</returns>
+    public static bool FillSkillsInSqlite3Db(HeroInfo hero, string dbPath)
+    {
+        if (hero.Skills.Count == 0 || !hero.IsNameReliable)
+            return false;
+        using var connection = new SqliteConnection($"Data Source={dbPath};Mode=ReadWrite");
+        connection.Open();
+        if (FindSameHero(ReadSameTypeHeroes(connection, hero), hero) is not { Skills: "" } registered)
+            return false;
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE heroes SET skills = @skills WHERE id = @id AND coalesce(skills, '') = ''";
+        command.Parameters.AddWithValue("@skills", ToDbList(hero.Skills));
+        command.Parameters.AddWithValue("@id", registered.Id);
         return command.ExecuteNonQuery() > 0;
     }
 
@@ -310,11 +388,11 @@ public static partial class HeroInfoExtractor
     }
 
     // 2人目以降は後から追加された神装のイラストレーターで、紹介画像には載らないため、1人目だけを比べる
-    private static bool HasSameIllustrator(RegisteredHero registered, HeroInfo hero) =>
+    internal static bool HasSameIllustrator(RegisteredHero registered, HeroInfo hero) =>
         HeroReferenceData.NormalizeText(registered.Illustrator) == HeroReferenceData.NormalizeText(hero.Illustrators[0]);
 
     // 読み間違えても多くの文字は合うので、半分以上が一致すれば同じとみなす
-    private static bool IsSimilarText(string a, string b) =>
+    internal static bool IsSimilarText(string a, string b) =>
         HeroReferenceData.GetEditDistance(a, b) * 2 <= Math.Min(a.Length, b.Length);
 
     private static string NormalizeEpithet(string epithet) =>
@@ -325,7 +403,7 @@ public static partial class HeroInfoExtractor
     {
         using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT coalesce(name, ''), coalesce(pure_name, ''), coalesce(epithet, ''), coalesce(illustrator, '') FROM heroes
+            SELECT coalesce(name, ''), coalesce(pure_name, ''), coalesce(epithet, ''), coalesce(illustrator, ''), id, coalesce(skills, '') FROM heroes
             WHERE weapon_type = @weaponType AND move_type = @moveType AND coalesce(name, '') NOT LIKE '%(敵)'
             """;
         command.Parameters.AddWithValue("@weaponType", hero.WeaponType);
@@ -336,7 +414,11 @@ public static partial class HeroInfoExtractor
         {
             if (HeroReferenceData.ContainsPureName(reader.GetString(1), hero.PureName))
                 heroes.Add(new RegisteredHero(reader.GetString(0), reader.GetString(2),
-                    reader.GetString(3).Split('|', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? ""));
+                    reader.GetString(3).Split('|', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "")
+                {
+                    Id = reader.GetInt64(4),
+                    Skills = reader.GetString(5),
+                });
         }
         return heroes;
     }

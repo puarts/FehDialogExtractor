@@ -273,7 +273,7 @@ public class HeroInfoExtractorTests
             Assert.IsTrue(HeroInfoExtractor.AddHeroToSqlite3Db(hero, path));
             Assert.IsFalse(HeroInfoExtractor.AddHeroToSqlite3Db(hero, path));
             var (registered, others) = HeroInfoExtractor.FindRegisteredHero(hero, path);
-            Assert.AreEqual(new RegisteredHero("レア", "最後の眷属", "鳴瀬うろこ"), registered);
+            Assert.AreEqual(new RegisteredHero("レア", "最後の眷属", "鳴瀬うろこ") { Id = registered!.Id }, registered);
             Assert.IsEmpty(others);
         }
         finally

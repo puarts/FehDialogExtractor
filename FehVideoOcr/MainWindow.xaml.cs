@@ -22,6 +22,7 @@ public partial class MainWindow : Window
     private bool _isBusy;
     private bool _settingsLoadFailed;
     private string? _captureDirectory;
+    private string? _navigatedUrl;
 
     public MainWindow()
     {
@@ -44,21 +45,37 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task NavigateAsync()
+    /// <returns>ページを開けた場合は true。</returns>
+    private async Task<bool> NavigateAsync()
     {
         try
         {
-            var url = UrlBox.Text.Trim();
-            if (string.IsNullOrEmpty(url))
+            var text = UrlBox.Text.Trim();
+            if (string.IsNullOrEmpty(text))
                 throw new ArgumentException("URLを入力してください。");
-            if (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-                url = "https://" + url;
+            var url = text.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || text.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                ? text
+                : "https://" + text;
             await WebView.EnsureCoreWebView2Async();
-            WebView.CoreWebView2.Navigate(url);
+            var completion = new TaskCompletionSource();
+            void OnCompleted(object? sender, EventArgs e) => completion.TrySetResult();
+            WebView.NavigationCompleted += OnCompleted;
+            try
+            {
+                WebView.CoreWebView2.Navigate(url);
+                _navigatedUrl = text;
+                await completion.Task.WaitAsync(TimeSpan.FromSeconds(60));
+            }
+            finally
+            {
+                WebView.NavigationCompleted -= OnCompleted;
+            }
+            return true;
         }
         catch (Exception exception)
         {
             Log($"ページを開けませんでした: {exception.Message}");
+            return false;
         }
     }
 
@@ -99,7 +116,7 @@ public partial class MainWindow : Window
             _captureActive = true;
             _isCapturing = true;
             CaptureSettingsPanel.IsEnabled = false;
-            CaptureButton.IsEnabled = VideoCaptureButton.IsEnabled = false;
+            CaptureButton.IsEnabled = VideoCaptureButton.IsEnabled = VideoRegisterButton.IsEnabled = false;
             button.IsEnabled = true;
             button.Content = stopText;
             Log($"キャプチャ開始: {_captureDirectory}");
@@ -115,7 +132,7 @@ public partial class MainWindow : Window
             _captureActive = false;
             _captureDirectory = null;
             CaptureSettingsPanel.IsEnabled = true;
-            CaptureButton.IsEnabled = VideoCaptureButton.IsEnabled = true;
+            CaptureButton.IsEnabled = VideoCaptureButton.IsEnabled = VideoRegisterButton.IsEnabled = true;
             button.Content = startText;
         }
     }
@@ -225,87 +242,77 @@ public partial class MainWindow : Window
 
     private async void Hero_Click(object sender, RoutedEventArgs e)
     {
-        var folder = SelectFolder("キャラクター紹介画像のフォルダを選択してください");
-        if (folder == null) return;
-        var dialog = new OpenFileDialog { Filter = "SQLite Database|*.sqlite3;*.db;*.sqlite|All Files|*.*", Title = "登録先の既存英雄DBを選択してください", CheckFileExists = true };
-        if (dialog.ShowDialog(this) != true || !BeginWork()) return;
-        var databasePath = dialog.FileName;
+        var folder = SelectFolder("キャプチャ画像のフォルダを選択してください");
+        if (folder == null || SelectDatabases() is not var (heroDbPath, skillDbPath)) return;
+        await RegisterAsync(folder, heroDbPath, skillDbPath);
+    }
+
+    private async void VideoRegister_Click(object sender, RoutedEventArgs e)
+    {
+        string? directory = null;
+        (string HeroDbPath, string? SkillDbPath) databases = default;
+        if (!_captureActive)
+        {
+            if (_isBusy || SelectDatabases() is not { } selected) return;
+            databases = selected;
+            // 入力したURLをまだ開いていなければ開く。ページ内のリンクから動画を選んだ場合は、表示中の動画を使う
+            if (UrlBox.Text.Trim() != _navigatedUrl && !await NavigateAsync()) return;
+        }
+        await RunCaptureAsync(VideoRegisterButton, "自動キャプチャ停止", async (outputDirectory, interval, threshold, sampleCount) =>
+        {
+            // 以前のキャプチャ画像が混ざらないように、毎回新しいフォルダに保存する
+            var videoDirectory = Path.Combine(outputDirectory, $"video-{DateTime.Now:yyyyMMdd-HHmmss}");
+            var savedCount = await _videoCaptureService.RunAsync(WebView, videoDirectory, interval, threshold,
+                FullSamplingCheck.IsChecked == true, sampleCount, () => _isCapturing, Log);
+            Log($"自動キャプチャを{(_isCapturing ? "完了" : "中止")}しました: {savedCount}枚保存（{videoDirectory}）");
+            if (_isCapturing)
+                directory = videoDirectory;
+        });
+        if (directory != null)
+            await RegisterAsync(directory, databases.HeroDbPath, databases.SkillDbPath);
+    }
+
+    /// <summary>登録先の英雄DBを選ぶ。スキルDBは同じフォルダから探し、なければ選んでもらう。</summary>
+    private (string HeroDbPath, string? SkillDbPath)? SelectDatabases()
+    {
+        const string filter = "SQLite Database|*.sqlite3;*.db;*.sqlite|All Files|*.*";
+        var heroDialog = new OpenFileDialog { Filter = filter, Title = "登録先の既存英雄DBを選択してください", CheckFileExists = true };
+        if (heroDialog.ShowDialog(this) != true) return null;
+        var skillDbPath = Path.Combine(Path.GetDirectoryName(heroDialog.FileName)!, HeroReferenceData.SkillsFileName);
+        if (!File.Exists(skillDbPath))
+        {
+            var skillDialog = new OpenFileDialog { Filter = filter, Title = "登録先の既存スキルDBを選択してください", CheckFileExists = true };
+            if (skillDialog.ShowDialog(this) != true) return null;
+            skillDbPath = skillDialog.FileName;
+        }
+        return (heroDialog.FileName, skillDbPath);
+    }
+
+    private async Task RegisterAsync(string folder, string heroDbPath, string? skillDbPath)
+    {
+        if (!BeginWork())
+        {
+            Log("ほかの処理中のため登録できませんでした。終わってから「英雄とスキルを登録」を実行してください。");
+            return;
+        }
         try
         {
+            Log($"英雄DB: {heroDbPath}");
+            Log($"スキルDB: {skillDbPath}");
             IProgress<string> progress = new Progress<string>(Log);
-            var (results, addedCount) = await Task.Run(() =>
-            {
-                var results = new List<string>();
-                var addedCount = 0;
-                using var classifier = new HeroIconClassifier();
-                // 補正に使うDBは、登録先と同じフォルダから探す
-                var referenceDirectory = Path.GetDirectoryName(databasePath)!;
-                foreach (var name in new[] { HeroReferenceData.StaffFileName, HeroReferenceData.OriginalHeroesFileName })
-                {
-                    if (!File.Exists(Path.Combine(referenceDirectory, name)))
-                        progress.Report($"{name} が登録先と同じフォルダにないため、これを使った補正は行いません。");
-                }
-                var referenceData = HeroReferenceData.Load(referenceDirectory);
-                // 二つ名は直前の画像から読み取るので、表示順（ファイル名の順）に処理する
-                var paths = Directory.GetFiles(folder, "*.png").Order(StringComparer.OrdinalIgnoreCase);
-                foreach (var (imagePaths, extracted) in HeroInfoExtractor.ExtractHeroInfos(paths, classifier, referenceData))
-                {
-                    progress.Report($"処理しました: {string.Join("、", imagePaths)}");
-                    var hero = extracted;
-                    if (hero == null)
-                    {
-                        progress.Report("キャラクター紹介画像ではないためスキップしました。");
-                        continue;
-                    }
-                    var notes = hero.Notes.ToList();
-                    if (hero.Origins.Count == 0)
-                    {
-                        hero = hero with { Origins = HeroInfoExtractor.EstimateOriginsFromSqlite3Db(hero, databasePath) };
-                        notes.Add(hero.Origins.Count == 0 ? "出典: 判定できませんでした" : "出典: 登録済みの同名・同CVの英雄から推定");
-                    }
-                    if (hero.Epithet == "")
-                        notes.Add("二つ名: 直前の画像から読み取れませんでした（登録済みかどうかはイラストレーターで判定）");
-                    var (registered, sameTypeHeroes) = HeroInfoExtractor.FindRegisteredHero(hero, databasePath);
-                    string status;
-                    if (hero.WeaponType == "" || hero.MoveType == "")
-                        status = "未登録（アイコンを判定できませんでした）";
-                    else if (!hero.IsNameReliable)
-                        status = "未登録（名前を確実に読み取れませんでした）";
-                    else if (HeroInfoExtractor.AddHeroToSqlite3Db(hero, databasePath))
-                    {
-                        status = "登録";
-                        if (sameTypeHeroes.Count > 0)
-                            notes.Add($"重複の確認: 名前・武器種・移動タイプが同じ英雄がいます（{string.Join("、", sameTypeHeroes.Select(x => $"{x.Name}「{x.Epithet}」"))}）");
-                        addedCount++;
-                    }
-                    else
-                    {
-                        status = $"登録済みのためスキップ（{registered?.Name}）";
-                        if (registered != null && hero.Epithet != "" && registered.Epithet != hero.Epithet)
-                            notes.Add($"二つ名: 登録済みの表記は「{registered.Epithet}」");
-                    }
-                    progress.Report($"{hero.Name}: {status}");
-                    results.Add(string.Join(Environment.NewLine, (string[])[
-                        $"{hero.Name}: {status}",
-                        $"画像: {string.Join("、", imagePaths.Select(Path.GetFileName))}",
-                        $"二つ名: {hero.Epithet}",
-                        $"シーズン: {hero.SeasonalKind}{hero.Season}",
-                        $"出典: {string.Join("、", hero.Origins)}",
-                        $"属性: {hero.Color}",
-                        $"武器種: {hero.WeaponType}",
-                        $"移動タイプ: {hero.MoveType}",
-                        $"CV: {string.Join("、", hero.Cvs)}",
-                        $"イラスト: {string.Join("、", hero.Illustrators)}",
-                        .. notes.Select(x => $"※ {x}")]));
-                }
-                return (results, addedCount);
-            });
-            ResultBox.Text = string.Join(Environment.NewLine + Environment.NewLine, results);
-            Log($"英雄登録処理完了: {results.Count}件検出、{addedCount}件登録");
+            // 二つ名とスキルは前後の画像から読み取るので、表示順（ファイル名の順）に処理する
+            var paths = Directory.GetFiles(folder, "*.png").Order(StringComparer.OrdinalIgnoreCase).ToList();
+            var result = await Task.Run(() => HeroSkillRegistrar.Register(paths, heroDbPath, skillDbPath, progress.Report));
+            var sections = result.Details.ToList();
+            if (result.Messages.Count > 0)
+                sections.Insert(0, string.Join(Environment.NewLine, result.Messages.Select(x => $"・{x}").Prepend("【確認してください】")));
+            ResultBox.Text = string.Join(Environment.NewLine + Environment.NewLine, sections);
+            Log($"登録処理完了: 英雄{result.AddedHeroCount}件登録、{result.FilledHeroCount}件スキル追記、スキル{result.AddedSkillCount}件登録"
+                + (result.Messages.Count > 0 ? $"。確認してほしい点が{result.Messages.Count}件あります（右の欄に表示）" : ""));
         }
         catch (Exception exception)
         {
-            Log($"英雄登録に失敗しました: {exception.Message}");
+            Log($"登録に失敗しました: {exception.Message}");
         }
         finally { EndWork(); }
     }

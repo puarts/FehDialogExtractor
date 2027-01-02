@@ -86,15 +86,25 @@ Legendary (伝承) and mythic (神階) heroes have a season icon at the top righ
 
 The epithet (二つ名, `epithet` column) is not on the hero image but on the image shown just before it. `ExtractHeroInfos` therefore needs images in display order: `HeroEpithetReader` recognises the slanted one- or two-line text by angle and position and votes over several crops, and `HeroEpithetTracker` links it to the following hero, or to none if too many other images lie between.
 
+Skills come from the 「習得可能スキル」 screens shown between a hero's image and the next hero's. `HeroSkillReader` does not reuse `SkillInfoExtractor`, which loses some names; it takes only the large text lines, strips misread icons, and matches names against the skills DB. New skills are normally not registered yet, so when nothing matches it re-reads crops at several sizes and `Decide` votes: a stable reading is a new skill even if it resembles a registered one (柔剣4 / 剛剣4), an unstable one is corrected. Names differing in stat characters or digits (攻撃/速さ, 3/4) are different skills, so they are never corrected into each other. A second weapon means a hero image was missed, so those screens are returned as a `HeroScene` without a hero. Heroes do not necessarily have every skill type, so gaps are normal and must not be reported. `skills` is stored as `|武器|補助|奥義|A|B|C|`. It is the only column filled in on registered rows, and only when empty, because existing values include later additions.
+
 `HeroOriginDetector` reads the game title logos at the top. Their subtitles are tiny and misread in consistent ways (覚醒 → 党醒), so it re-reads an enlarged crop and picks the known title with the most matching characters, returning nothing when titles cannot be told apart. New games must be added to its tables. When no logo is readable, the origin comes from `HeroReferenceData` if the character's series decide it, then from `EstimateOriginsFromSqlite3Db` (registered heroes with the same name and voice actor).
 
 `HeroReferenceData` corrects OCR results using `feh-staff.sqlite3` and `feh-original_heroes.sqlite3` in the same folder as the target database; both are optional. New staff may be unregistered, so a name is only replaced when exactly one registered name is close enough, and staff names under 4 characters are never replaced (近藤唯 and 近藤隆 are different people). Anything else becomes an entry in `HeroInfo.Notes`. `series` and `origin` spell some titles differently (外伝 → Echoes).
 
 `pure_name`, `illustrator` and `cv` are stored as `|a|b|`. For other heroes `name` gets the recognised name as a placeholder because the image does not show the full one. The colour goes in the `type` column and is derived from `weapon_type`. `origin` is `a|b` without outer bars. Duplicates are detected by `pure_name` (with or without 男/女), `weapon_type`, `move_type` and `epithet`, which together are unique; the first three alone are shared by over 100 groups of alternate versions. The first illustrator is only a fallback, for when an epithet is missing or merely similar (possibly misread); later illustrators drew resplendent costumes and are ignored. Enemy-only rows, named `…(敵)`, are never matched.
 
+### Joint registration (FehVideoOcr)
+
+`HeroSkillRegistrar.Register` is the entry point for both 「動画から英雄とスキルを登録」 (capture, then register) and the image-folder button. In one pass it writes new skills to the skills DB and heroes to the heroes DB, always with the same skill name. Names come from `HeroSkillReader`; description, count and might come from `SkillInfoExtractor`, matched by `FindSkillInfo`, and are filled in from `HeroSkill.DescriptionLines` / `Count` when that misses them.
+
+Anything the user should double-check goes into `RegistrationResult.Messages` and is shown in the tool, never written to a DB.
+
+`SkillName.Normalize` unifies symbols in every skill name written: middle dots become full-width `・`, other symbols (`+`, `!`, `&`) half-width.
+
 ### Databases
 
-Both importers write to an existing database chosen by the user and never create tables. Rows whose name already exists are skipped, not updated. `AddSkillRowsToSqlite3Db` stores `-1` as NULL. The Shadows importer reads the actual columns of `disciples` and `magics` and fills only those that exist.
+Both importers write to an existing database chosen by the user and never create tables. Rows that already exist are skipped, not updated (except an empty `heroes.skills`). `AddSkillRowsToSqlite3Db` stores `-1` as NULL. The Shadows importer reads the actual columns of `disciples` and `magics` and fills only those that exist.
 
 ### User settings
 

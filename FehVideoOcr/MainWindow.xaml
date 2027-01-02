@@ -16,14 +16,16 @@
             <TextBox x:Name="UrlBox" VerticalContentAlignment="Center" KeyDown="UrlBox_KeyDown" />
         </DockPanel>
         <WrapPanel Grid.Row="1" Margin="0,0,0,6">
+            <Button x:Name="VideoRegisterButton" Margin="0,0,8,4" Padding="10,4" Content="動画から英雄とスキルを登録..." Click="VideoRegister_Click" FontWeight="Bold"
+                    ToolTip="上のURLの動画を自動でキャプチャし、新しい英雄とスキルをDBに登録します。" />
             <Button x:Name="CaptureButton" Margin="0,0,8,4" Padding="10,4" Content="定期キャプチャ開始" Click="Capture_Click" />
             <Button x:Name="VideoCaptureButton" Margin="0,0,8,4" Padding="10,4" Content="動画を自動キャプチャ" Click="VideoCapture_Click"
                     ToolTip="動画を自動で送りながら、場面ごとに1枚ずつ保存します。画面の最大化は不要です。" />
             <Button Margin="0,0,8,4" Padding="10,4" Content="強制キャプチャ" Click="ForceCapture_Click" />
             <Button x:Name="ExtractButton" Margin="0,0,8,4" Padding="10,4" Content="表示画面からテキスト抽出" Click="Extract_Click" />
             <Button x:Name="FolderOcrButton" Margin="0,0,8,4" Padding="10,4" Content="画像フォルダからテキスト抽出..." Click="FolderOcr_Click" />
-            <Button x:Name="SkillButton" Margin="0,0,8,4" Padding="10,4" Content="スキル登録..." Click="Skill_Click" />
-            <Button x:Name="HeroButton" Margin="0,0,8,4" Padding="10,4" Content="英雄登録..." Click="Hero_Click" />
+            <Button x:Name="SkillButton" Margin="0,0,8,4" Padding="10,4" Content="スキルだけを登録..." Click="Skill_Click" />
+            <Button x:Name="HeroButton" Margin="0,0,8,4" Padding="10,4" Content="画像フォルダから英雄とスキルを登録..." Click="Hero_Click" />
         </WrapPanel>
         <Grid Grid.Row="2">
             <Grid.ColumnDefinitions>

@@ -26,25 +26,31 @@ internal static class HeroNameReader
         foreach (var textHeight in s_cvTextHeights)
         {
             var scale = textHeight / cvBounds.Height;
-            using var crop = new Bitmap(Math.Max(1, (int)(area.Width * scale)), Math.Max(1, (int)(area.Height * scale)));
-            using (var graphics = Graphics.FromImage(crop))
-            {
-                graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                graphics.DrawImage(image, new RectangleF(PointF.Empty, crop.Size), area, GraphicsUnit.Pixel);
-            }
-            var path = Path.Combine(Path.GetTempPath(), $"feh-name-{Guid.NewGuid():N}.png");
-            try
-            {
-                crop.Save(path);
-                if (FindNameLine(ocr.ConvertToText(path), crop.Height, textHeight) is { } line)
-                    results.Add(HeroInfoExtractor.Normalize(line.Text));
-            }
-            finally
-            {
-                File.Delete(path);
-            }
+            if (FindNameLine(ReadArea(image, area, scale, ocr), area.Height * scale, textHeight) is { } line)
+                results.Add(HeroInfoExtractor.Normalize(line.Text));
         }
         return results;
+    }
+
+    /// <summary>画像の一部を拡大・縮小して読む。結果の座標は、拡大・縮小した後のもの。</summary>
+    public static IReadOnlyList<Line> ReadArea(Bitmap image, RectangleF area, float scale, Ocr ocr)
+    {
+        using var crop = new Bitmap(Math.Max(1, (int)(area.Width * scale)), Math.Max(1, (int)(area.Height * scale)));
+        using (var graphics = Graphics.FromImage(crop))
+        {
+            graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            graphics.DrawImage(image, new RectangleF(PointF.Empty, crop.Size), area, GraphicsUnit.Pixel);
+        }
+        var path = Path.Combine(Path.GetTempPath(), $"feh-name-{Guid.NewGuid():N}.png");
+        try
+        {
+            crop.Save(path);
+            return ocr.ConvertToText(path);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     /// <summary>CVのすぐ上にある、CVより大きな文字の行を返す。</summary>

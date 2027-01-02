@@ -17,7 +17,7 @@ public record SkillInfo(
 
 public static class SkillInfoExtractor
 {
-    private const string SkillListTitle = "習得可能スキル";
+    internal const string SkillListTitle = "習得可能スキル";
 
     // 画面をキャプチャした画像の高さの目安。行をまとめるしきい値はこの大きさで調整している
     private const float StandardImageHeight = 1000;
@@ -29,23 +29,11 @@ public static class SkillInfoExtractor
     public static bool ExaminesIsSkillInfoImage(string imagePath)
     {
         var ocr = new Ocr();
-        var lines = ocr.ConvertToText(imagePath);
-        if (lines.Length < 3)
-        {
-            return false;
-        }
-
-        for (int i = 0; i < 3; ++i)
-        {
-            var line = lines[i];
-            if (line.Text.Contains(SkillListTitle))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return IsSkillInfoImage(ocr.ConvertToText(imagePath));
     }
+
+    internal static bool IsSkillInfoImage(IReadOnlyList<Line> lines) =>
+        lines.Count >= 3 && lines.Take(3).Any(x => x.Text.Contains(SkillListTitle));
 
     public static IList<SkillInfo> ExtractSKillInfos(string imagePath)
     {
@@ -103,6 +91,10 @@ public static class SkillInfoExtractor
         return skillInfos;
     }
 
+    /// <summary>説明文の行を、DBに登録する形式につなげる。</summary>
+    internal static string GetDescription(IReadOnlyList<Line> lines, string imagePath) => lines.Count == 0 ? "" : string.Join("<br>",
+        ExtractSkillMessages(lines, GetImageScale(imagePath)).Select(x => x.ToString().Replace(" ", "").Replace(Environment.NewLine, "<br>")));
+
     private static void LogSkillInfos(IEnumerable<Line> lines2, IEnumerable<ExtractedMessage> messages2, IEnumerable<SkillInfo> skillInfos2)
     {
         {
@@ -139,8 +131,9 @@ public static class SkillInfoExtractor
         using var connection = new SqliteConnection($"Data Source={dbPath}");
         connection.Open();
 
-        foreach (var skillInfo in skillInfos)
+        foreach (var extracted in skillInfos)
         {
+            var skillInfo = extracted with { name = FehVideoOcr.SkillName.Normalize(extracted.name) };
             // 既に同名のスキルが存在するか確認
             var checkCommand = connection.CreateCommand();
             checkCommand.CommandText = $"SELECT COUNT(*) FROM {tableName} WHERE name = @name";

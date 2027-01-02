@@ -26,6 +26,16 @@ public class HeroIconClassifierTests
         Assert.IsGreaterThan(0.9, result.Score);
     }
 
+    /// <summary>名前の位置に端数があっても、画像の外を切り出そうとして失敗しないことを確認する。</summary>
+    [TestMethod]
+    public void ClassifySeason_AcceptsFractionalBounds()
+    {
+        var path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../Resources/SeasonImages/Fire.png"));
+        using var classifier = new HeroIconClassifier();
+        for (var offset = 0f; offset < 2; offset += 0.25f)
+            classifier.ClassifySeason(path, new RectangleF(99.5f + offset, 1219, 100, 149));
+    }
+
     /// <summary>
     /// 実際のキャプチャ画像のアイコンを差し替え、全種類のアイコンを取り違えないことを確認する。
     /// </summary>

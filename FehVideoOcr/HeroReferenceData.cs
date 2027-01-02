@@ -5,13 +5,14 @@ using Microsoft.Data.Sqlite;
 namespace FehVideoOcr;
 
 /// <summary>
-/// スタッフDBと原作キャラDBに登録された名前を使って、OCRの読み間違いを補正し、出典を絞り込む。
+/// スタッフDB・原作キャラDB・スキルDBに登録された名前を使って、OCRの読み間違いを補正し、出典を絞り込む。
 /// 新しい声優やイラストレーターは未登録のことがあるため、確実に1人に決まる場合だけ補正し、それ以外は注記に留める。
 /// </summary>
 public sealed class HeroReferenceData
 {
     public const string StaffFileName = "feh-staff.sqlite3";
     public const string OriginalHeroesFileName = "feh-original_heroes.sqlite3";
+    public const string SkillsFileName = "feh-skills.sqlite3";
 
     // 短い名前は1文字違いの別人が多い（近藤唯と近藤隆など）ため、自動では補正しない
     private const int MinCorrectableStaffNameLength = 4;
@@ -24,10 +25,13 @@ public sealed class HeroReferenceData
     private readonly Dictionary<string, string> _voiceActors = [];
     private readonly Dictionary<string, Character> _characters = [];
 
+    private readonly Dictionary<string, (string Name, string Type)> _skills = [];
+
     private sealed record Character(string Name, HashSet<string> Origins);
 
     /// <summary>フォルダ内にあるDBだけを読み込む。どちらもない場合は何も補正しない。</summary>
-    public static HeroReferenceData Load(string directory)
+    /// <param name="skillDbPath">スキルDB。省略した場合はフォルダ内の既定の名前のもの</param>
+    public static HeroReferenceData Load(string directory, string? skillDbPath = null)
     {
         var data = new HeroReferenceData();
         var staffPath = Path.Combine(directory, StaffFileName);
@@ -36,6 +40,9 @@ public sealed class HeroReferenceData
         var charactersPath = Path.Combine(directory, OriginalHeroesFileName);
         if (File.Exists(charactersPath))
             data.LoadCharacters(charactersPath);
+        var skillsPath = skillDbPath ?? Path.Combine(directory, SkillsFileName);
+        if (File.Exists(skillsPath))
+            data.LoadSkills(skillsPath);
         return data;
     }
 
@@ -78,6 +85,46 @@ public sealed class HeroReferenceData
             Notes = notes,
         };
     }
+
+    /// <summary>登録済みのスキルを、名前の候補の順に探す。</summary>
+    internal HeroSkill? FindSkill(IReadOnlyList<string> candidates)
+    {
+        foreach (var candidate in candidates)
+        {
+            if (_skills.TryGetValue(NormalizeSkillName(candidate), out var skill))
+                return new HeroSkill(skill.Name, skill.Type, true);
+        }
+        return null;
+    }
+
+    /// <summary>読み間違いとみなせる、よく似た名前の登録済みスキルが1つだけある場合に返す。</summary>
+    /// <param name="type">分からない場合は空</param>
+    internal HeroSkill? FindSimilarSkill(string name, string type)
+    {
+        // 「攻撃速さの～」と「攻撃守備の～」、「～3」と「～4」のような違いは、読み間違いではなく別のスキル
+        var normalized = NormalizeSkillName(name);
+        var stats = GetStatCharacters(normalized);
+        var nearest = FindNearest(normalized, _skills
+            .Where(x => (type == "" || x.Value.Type == type) && GetStatCharacters(x.Key) == stats)
+            .ToDictionary(x => x.Key, x => x.Key));
+        return nearest.Count == 1 && _skills[nearest[0]] is var skill ? new HeroSkill(skill.Name, skill.Type, true) : null;
+    }
+
+    internal void AddSkill(string name, string type) => _skills.TryAdd(NormalizeSkillName(name), (name, type));
+
+    /// <summary>「・」と「·」、「撃」と「擊」のような表記の違いを無視して比べるための文字列を返す。</summary>
+    internal static string NormalizeSkillName(string name) =>
+        string.Concat(NormalizeName(SkillName.Normalize(name)).Where(x => char.IsLetterOrDigit(x) || x == '+'));
+
+    /// <summary>2つの名前の違いが、読み間違いの範囲かどうかを返す。</summary>
+    internal static bool IsMisreadSkillName(string a, string b)
+    {
+        var (x, y) = (NormalizeSkillName(a), NormalizeSkillName(b));
+        return GetStatCharacters(x) == GetStatCharacters(y) && GetEditDistance(x, y) <= GetMisreadLimit(Math.Min(x.Length, y.Length));
+    }
+
+    private static string GetStatCharacters(string name) =>
+        string.Concat(name.Where(x => "攻撃速さ守備魔防大真+".Contains(x) || char.IsDigit(x)));
 
     /// <summary>DBの pure_name（「|ルフレ女|」「|マルス|ルキナ|」など）に、画像から読んだ名前が含まれるかを返す。</summary>
     internal static bool ContainsPureName(string dbPureName, string pureName)
@@ -141,7 +188,7 @@ public sealed class HeroReferenceData
     /// <summary>許容する文字数の範囲で、最も近い名前をすべて返す。</summary>
     private static List<string> FindNearest(string text, Dictionary<string, string> names)
     {
-        var limit = text.Length switch { < 3 => 0, < 7 => 1, _ => 2 };
+        var limit = GetMisreadLimit(text.Length);
         var nearest = names
             .Where(x => Math.Abs(x.Key.Length - text.Length) <= limit)
             .Select(x => (Name: x.Value, Distance: GetEditDistance(text, x.Key)))
@@ -152,6 +199,8 @@ public sealed class HeroReferenceData
             .Select(x => x.Name)
             .ToList();
     }
+
+    private static int GetMisreadLimit(int length) => length switch { < 3 => 0, < 7 => 1, _ => 2 };
 
     internal static int GetEditDistance(string a, string b)
     {
@@ -204,6 +253,16 @@ public sealed class HeroReferenceData
             character.Origins.UnionWith(row[1].Split('|')
                 .Select(x => x == "外伝" ? "Echoes" : x)
                 .Where(HeroOriginDetector.KnownOrigins.Contains));
+        }
+    }
+
+    private void LoadSkills(string path)
+    {
+        // 聖印など、英雄が習得しない種類は除く
+        foreach (var row in ReadRows(path, "SELECT name, type FROM skills"))
+        {
+            if (HeroSkillReader.TypeOrder.Contains(row[1]) && NormalizeSkillName(row[0]) is { Length: > 0 } key)
+                _skills.TryAdd(key, (SkillName.Normalize(row[0]), row[1]));
         }
     }
 

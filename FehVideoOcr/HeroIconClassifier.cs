@@ -128,7 +128,8 @@ public sealed class HeroIconClassifier : IDisposable
     {
         using var image = LoadImage(imagePath, ImreadModes.ColorBgr);
         area.Intersect(new RectangleF(PointF.Empty, image.Size));
-        var region = Rectangle.Round(area);
+        // 位置と幅を別々に丸めると、画像の外に1ピクセルはみ出すことがある
+        var region = Rectangle.Intersect(Rectangle.Round(area), new Rectangle(Point.Empty, image.Size));
         if (region.Width <= 0 || region.Height <= 0)
             return null;
 
