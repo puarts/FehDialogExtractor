@@ -1,4 +1,5 @@
-﻿using Microsoft.Data.Sqlite;
+﻿using FehOcr.Common;
+using Microsoft.Data.Sqlite;
 using SnippingToolOcr;
 using System;
 using System.Collections.Generic;
@@ -26,36 +27,34 @@ public static class SkillInfoExtractor
     private const int DarkPixelThreshold = 40;
     private const int LargeImageDarkPixelThreshold = 80;
 
-    public static bool ExaminesIsSkillInfoImage(string imagePath)
+    public static bool ExaminesIsSkillInfoImage(ImageSource image)
     {
         var ocr = new Ocr();
-        return IsSkillInfoImage(ocr.ConvertToText(imagePath));
+        return IsSkillInfoImage(ocr.ConvertToText(image));
     }
 
     internal static bool IsSkillInfoImage(IReadOnlyList<Line> lines) =>
         lines.Count >= 3 && lines.Take(3).Any(x => x.Text.Contains(SkillListTitle));
 
-    public static IList<SkillInfo> ExtractSKillInfos(string imagePath)
+    public static IList<SkillInfo> ExtractSKillInfos(ImageSource image)
     {
         var svc = new OcrService();
 
-        var adjustImagePath = Path.Combine(AppContext.BaseDirectory,
-            Path.GetFileNameWithoutExtension(imagePath) + ".tmp" + Path.GetExtension(imagePath));
-        var scale = GetImageScale(imagePath);
-        svc.CreatePreprocessedImageForOcr(imagePath, adjustImagePath,
-            scale > 1 ? LargeImageDarkPixelThreshold : DarkPixelThreshold);
+        var scale = GetImageScale(image);
+        var adjustedImage = new ImageSource(image.Name, svc.CreatePreprocessedImageForOcr(image.ReadBytes(),
+            scale > 1 ? LargeImageDarkPixelThreshold : DarkPixelThreshold));
 
         var ocr = new Ocr();
         if (!ocr.IsAvailable)
             throw new InvalidOperationException("SnippingToolOcr is not available. Snipping Tool may not be installed.");
 
-        var lines = ocr.ConvertToText(adjustImagePath);
+        var lines = ocr.ConvertToText(adjustedImage);
         var messages = SkillInfoExtractor.ExtractSkillMessages(lines, scale);
         var skillInfos = SkillInfoExtractor.ExtractSkillInfos(messages).ToList();
 
         // タイプは輝度をいじってない方が安定するので、もう一度OCRしてタイプだけ上書きする
         {
-            var lines2 = ocr.ConvertToText(imagePath);
+            var lines2 = ocr.ConvertToText(image);
             var messages2 = SkillInfoExtractor.ExtractSkillMessages(lines2, scale);
             var skillInfos2 = SkillInfoExtractor.ExtractSkillInfos(messages2);
 
@@ -92,8 +91,8 @@ public static class SkillInfoExtractor
     }
 
     /// <summary>説明文の行を、DBに登録する形式につなげる。</summary>
-    internal static string GetDescription(IReadOnlyList<Line> lines, string imagePath) => lines.Count == 0 ? "" : string.Join("<br>",
-        ExtractSkillMessages(lines, GetImageScale(imagePath)).Select(x => x.ToString().Replace(" ", "").Replace(Environment.NewLine, "<br>")));
+    internal static string GetDescription(IReadOnlyList<Line> lines, ImageSource image) => lines.Count == 0 ? "" : string.Join("<br>",
+        ExtractSkillMessages(lines, GetImageScale(image)).Select(x => x.ToString().Replace(" ", "").Replace(Environment.NewLine, "<br>")));
 
     private static void LogSkillInfos(IEnumerable<Line> lines2, IEnumerable<ExtractedMessage> messages2, IEnumerable<SkillInfo> skillInfos2)
     {
@@ -163,11 +162,9 @@ public static class SkillInfoExtractor
     }
 
     /// <returns>標準より大きい画像の拡大率。標準に近い画像は 1。</returns>
-    private static float GetImageScale(string imagePath)
+    private static float GetImageScale(ImageSource image)
     {
-        using var stream = File.OpenRead(imagePath);
-        using var image = System.Drawing.Image.FromStream(stream, false, false);
-        var scale = image.Height / StandardImageHeight;
+        var scale = image.GetSize().Height / StandardImageHeight;
         return scale < 1.2f ? 1 : scale;
     }
 

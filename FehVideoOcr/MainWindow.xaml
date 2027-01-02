@@ -17,7 +17,7 @@
         </DockPanel>
         <WrapPanel Grid.Row="1" Margin="0,0,0,6">
             <Button x:Name="VideoRegisterButton" Margin="0,0,8,4" Padding="10,4" Content="動画から英雄とスキルを登録..." Click="VideoRegister_Click" FontWeight="Bold"
-                    ToolTip="上のURLの動画を自動でキャプチャし、新しい英雄とスキルをDBに登録します。" />
+                    ToolTip="上のURLの動画を自動でキャプチャし、新しい英雄とスキルをDBに登録します。画像は保存しません。" />
             <Button x:Name="CaptureButton" Margin="0,0,8,4" Padding="10,4" Content="定期キャプチャ開始" Click="Capture_Click" />
             <Button x:Name="VideoCaptureButton" Margin="0,0,8,4" Padding="10,4" Content="動画を自動キャプチャ" Click="VideoCapture_Click"
                     ToolTip="動画を自動で送りながら、場面ごとに1枚ずつ保存します。画面の最大化は不要です。" />
@@ -54,6 +54,8 @@
                     <TextBlock VerticalAlignment="Center" Text="サンプル数" />
                     <TextBox x:Name="SampleCountBox" Width="70" Margin="6,0,0,0" />
                 </WrapPanel>
+                <CheckBox x:Name="SaveImagesCheck" Margin="0,4" Content="「動画から英雄とスキルを登録」の画像を保存する（デバッグ用）"
+                          ToolTip="読み取り結果がおかしいときに、どの画像から読み取ったかを確かめるための設定です。通常はオフのままで、画像はメモリ上だけで処理します。" />
                 <TextBlock Text="保存先が未指定の場合、実行フォルダ内にキャプチャフォルダを作成します。" TextWrapping="Wrap" />
             </StackPanel>
         </Expander>

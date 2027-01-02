@@ -39,20 +39,20 @@ public sealed class WebCaptureService
         {
             var current = await CaptureFrameAsync(webView);
             if (!correlationEnabled())
-                SaveFrame(directory, current);
+                current.ToImage().Save(directory);
             else if (selector.Add(current, threshold(), fullSampling(), sampleCount()) is { } completed)
-                SaveFrame(directory, completed);
+                completed.ToImage().Save(directory);
             if (isRunning())
                 await Task.Delay(Math.Max(1, intervalMilliseconds));
         }
         if (correlationEnabled() && selector.Complete() is { } last)
-            SaveFrame(directory, last);
+            last.ToImage().Save(directory);
     }
 
     public async Task SaveCurrentAsync(WebView2 webView, string directory)
     {
         Directory.CreateDirectory(directory);
-        SaveFrame(directory, await CaptureFrameAsync(webView));
+        (await CaptureFrameAsync(webView)).ToImage().Save(directory);
     }
 
     public static string ResolveDirectory(string? outputDirectory)
@@ -101,14 +101,5 @@ public sealed class WebCaptureService
         var numerator = count * product - sumPrevious * sumCurrent;
         var denominator = Math.Sqrt((count * squaredPrevious - sumPrevious * sumPrevious) * (count * squaredCurrent - sumCurrent * sumCurrent));
         return denominator <= double.Epsilon ? (previous.AsSpan().SequenceEqual(current) ? 1 : 0) : numerator / denominator;
-    }
-
-    internal static void SaveFrame(string directory, CapturedFrame frame)
-    {
-        var path = Path.Combine(directory, frame.Name + ".png");
-        var suffix = 1;
-        while (File.Exists(path))
-            path = Path.Combine(directory, $"{frame.Name}-{suffix++:00}.png");
-        File.WriteAllBytes(path, frame.Bytes);
     }
 }

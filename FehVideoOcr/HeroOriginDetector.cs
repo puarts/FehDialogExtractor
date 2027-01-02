@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Text.RegularExpressions;
+using FehOcr.Common;
 using SnippingToolOcr;
 
 namespace FehVideoOcr;
@@ -56,14 +57,14 @@ internal static partial class HeroOriginDetector
     /// <param name="nameBounds">キャラクター名の範囲。ロゴはこれより十分上にある</param>
     /// <param name="expectedOrigins">キャラクターが登場する作品。ロゴだけでは決められない場合に使う</param>
     /// <returns>左のロゴから順に並べた出典。判定できない場合は空。</returns>
-    public static IReadOnlyList<string> Detect(string imagePath, IReadOnlyList<Line> lines, RectangleF nameBounds, Ocr ocr,
+    public static IReadOnlyList<string> Detect(ImageSource source, IReadOnlyList<Line> lines, RectangleF nameBounds, Ocr ocr,
         IReadOnlyCollection<string> expectedOrigins)
     {
         var headerLines = lines
             .Select(x => (x.Text, Bounds: HeroInfoExtractor.GetBounds(x)))
             .Where(x => x.Bounds.Bottom < nameBounds.Top * 0.3f)
             .ToList();
-        using var image = new Bitmap(imagePath);
+        using var image = source.OpenBitmap();
 
         var candidates = headerLines.Select(x => CreateCandidate([x.Text], x.Bounds, expectedOrigins)).ToList();
         // 「ファイアーエムブレム」の右下にある副題だけを拡大して読み直す
@@ -147,16 +148,7 @@ internal static partial class HeroOriginDetector
                 region, GraphicsUnit.Pixel);
         }
 
-        var path = Path.Combine(Path.GetTempPath(), $"feh-origin-{Guid.NewGuid():N}.png");
-        try
-        {
-            enlarged.Save(path);
-            return ocr.ConvertToText(path).Select(x => x.Text).ToList();
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        return ocr.ConvertToText(enlarged).Select(x => x.Text).ToList();
     }
 
     // OCRは文字数をほぼ保って字形の似た別の字に化けるので、位置を揃えて一致する文字の割合を見る

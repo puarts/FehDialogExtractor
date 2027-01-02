@@ -13,6 +13,7 @@ using Windows.Media.Ocr;
 using Windows.Storage.Streams;
 using System.Linq;
 using SnippingToolOcr;
+using FehOcr.Common;
 
 namespace FehDialogExtractor.Sevices
 {
@@ -45,31 +46,11 @@ namespace FehDialogExtractor.Sevices
             if (string.IsNullOrEmpty(imagePath)) throw new ArgumentNullException(nameof(imagePath));
             if (!File.Exists(imagePath)) throw new FileNotFoundException("Image not found", imagePath);
 
-            var preprocessedImagePath = setting.IsPreprocessImageEnabled ? CreatePreprocessedImageForOcr(imagePath) : imagePath;
-            try
-            {
-                return method switch
-                {
-                    OcrMethod.Tesseract => ExtractTextFromImageTesseract(preprocessedImagePath, setting.TessDataPath),
-                    OcrMethod.WinRT => ExtractTextFromImageWinRT(preprocessedImagePath),
-                    OcrMethod.AzureVision => ExtractTextFromImageAzureVision(preprocessedImagePath, setting.AzureVisionEndPoint ?? throw new ArgumentNullException(nameof(setting.AzureVisionEndPoint)), setting.AzureVisionApiKey ?? throw new ArgumentNullException(nameof(setting.AzureVisionApiKey))).GetAwaiter().GetResult(),
-                    OcrMethod.SnippingToolOcr => ExtractTextFromImageSnippingToolOcr(preprocessedImagePath),
-                    _ => throw new ArgumentOutOfRangeException(nameof(method), "Unsupported OCR method")
-                };
-            }
-            finally
-            {
-                try
-                {
-                    if (setting.IsPreprocessImageEnabled && File.Exists(preprocessedImagePath))
-                    {
-                        File.Delete(preprocessedImagePath);
-                    }
-                }
-                catch
-                {
-                }
-            }
+            var bytes = File.ReadAllBytes(imagePath);
+            using var stream = new MemoryStream(setting.IsPreprocessImageEnabled
+                ? CreatePreprocessedImageForOcr(bytes, OcrNoiseBrightnessThreshold)
+                : bytes);
+            return ExtractTextFromImage(stream, method, setting);
         }
 
         // Top-level dispatch (stream-based)
@@ -179,14 +160,18 @@ namespace FehDialogExtractor.Sevices
         {
             if (string.IsNullOrEmpty(imagePath)) throw new ArgumentNullException(nameof(imagePath));
             if (!File.Exists(imagePath)) throw new FileNotFoundException("Image not found", imagePath);
+            return ExtractTextFromImageSnippingToolOcr((ImageSource)imagePath);
+        }
 
+        private static string ExtractTextFromImageSnippingToolOcr(ImageSource image)
+        {
             try
             {
                 var ocr = new Ocr();
                 if (!ocr.IsAvailable)
                     throw new InvalidOperationException("SnippingToolOcr is not available. Snipping Tool may not be installed.");
 
-                var lines = ocr.ConvertToText(imagePath);
+                var lines = ocr.ConvertToText(image);
                 if (lines == null || lines.Length == 0)
                     return string.Empty;
 
@@ -211,17 +196,7 @@ namespace FehDialogExtractor.Sevices
         {
             if (imageStream == null) throw new ArgumentNullException(nameof(imageStream));
 
-            var tempPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString() + ".tmpimg");
-            try
-            {
-                if (imageStream.CanSeek) imageStream.Position = 0;
-                using (var fs = File.Create(tempPath)) imageStream.CopyTo(fs);
-                return ExtractTextFromImageSnippingToolOcr(tempPath);
-            }
-            finally
-            {
-                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
-            }
+            return ExtractTextFromImageSnippingToolOcr(new ImageSource("image", ReadAllBytes(imageStream)));
         }
 
         // -------------------- WinRT OCR --------------------
@@ -327,14 +302,18 @@ namespace FehDialogExtractor.Sevices
         {
             if (string.IsNullOrEmpty(imagePath)) throw new ArgumentNullException(nameof(imagePath));
             if (!File.Exists(imagePath)) throw new FileNotFoundException("Image not found", imagePath);
+            return ExtractTextFromImageTesseract(File.ReadAllBytes(imagePath), tessDataPath, language);
+        }
 
+        private static string ExtractTextFromImageTesseract(byte[] imageBytes, string? tessDataPath, string language)
+        {
             tessDataPath ??= Path.Combine(AppContext.BaseDirectory, "tessdata");
             if (!Directory.Exists(tessDataPath)) throw new DirectoryNotFoundException($"tessdata folder not found: {tessDataPath}");
 
             try
             {
                 using var engine = new TesseractEngine(tessDataPath, language, EngineMode.Default);
-                using var pix = Pix.LoadFromFile(imagePath);
+                using var pix = Pix.LoadFromMemory(imageBytes);
                 using var page = engine.Process(pix);
 
                 var text = page.GetText();
@@ -350,30 +329,22 @@ namespace FehDialogExtractor.Sevices
         {
             if (imageStream == null) throw new ArgumentNullException(nameof(imageStream));
 
-            var tempPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString() + ".tmpimg");
-            try
-            {
-                if (imageStream.CanSeek) imageStream.Position = 0;
-                using (var fs = File.Create(tempPath)) imageStream.CopyTo(fs);
-                return ExtractTextFromImageTesseract(tempPath, tessDataPath, language);
-            }
-            finally
-            {
-                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
-            }
+            return ExtractTextFromImageTesseract(ReadAllBytes(imageStream), tessDataPath, language);
         }
 
-        public string CreatePreprocessedImageForOcr(string imagePath)
+        private static byte[] ReadAllBytes(Stream stream)
         {
-            var tempPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.png");
-            CreatePreprocessedImageForOcr(imagePath, tempPath, OcrNoiseBrightnessThreshold);
-            return tempPath;
+            if (stream.CanSeek) stream.Position = 0;
+            using var memory = new MemoryStream();
+            stream.CopyTo(memory);
+            return memory.ToArray();
         }
 
-        public void CreatePreprocessedImageForOcr(string imagePath, string tempPath, int ocrNoiseBrightnessThreshold)
+        /// <summary>暗い画素を黒くした画像をPNG形式で返す。</summary>
+        public byte[] CreatePreprocessedImageForOcr(byte[] imageBytes, int ocrNoiseBrightnessThreshold)
         {
-            using var fs = File.OpenRead(imagePath);
-            using var input = fs.AsRandomAccessStream();
+            using var source = new MemoryStream(imageBytes);
+            using var input = source.AsRandomAccessStream();
             var decoder = BitmapDecoder.CreateAsync(input).AsTask().GetAwaiter().GetResult();
             var pixelData = decoder.GetPixelDataAsync(
                 BitmapPixelFormat.Bgra8,
@@ -407,8 +378,7 @@ namespace FehDialogExtractor.Sevices
             encoder.FlushAsync().AsTask().GetAwaiter().GetResult();
 
             output.Seek(0);
-            using var outStream = File.Create(tempPath);
-            output.AsStreamForRead().CopyTo(outStream);
+            return ReadAllBytes(output.AsStreamForRead());
         }
 
         // 解像度を scale 倍にして Gray8 の SoftwareBitmap を返す（同期呼び出し）。

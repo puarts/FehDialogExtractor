@@ -1,4 +1,5 @@
 using FehVideoOcr;
+using FehOcr.Common;
 using Microsoft.Data.Sqlite;
 using SnippingToolOcr;
 
@@ -186,9 +187,9 @@ public class HeroInfoExtractorTests
         Assert.IsGreaterThan(1, paths.Count);
         using var classifier = new HeroIconClassifier();
 
-        var (usedPaths, hero) = HeroInfoExtractor.ExtractHeroInfos(paths, classifier).Single();
+        var (usedNames, hero) = HeroInfoExtractor.ExtractHeroInfos(paths.Select(x => (ImageSource)x), classifier).Single();
 
-        CollectionAssert.AreEqual(paths, usedPaths.ToList());
+        CollectionAssert.AreEqual(paths, usedNames.ToList());
         Assert.IsNotNull(hero);
         Assert.AreEqual(name, hero.PureName);
         Assert.IsTrue(hero.IsNameReliable);

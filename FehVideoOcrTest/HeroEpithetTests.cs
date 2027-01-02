@@ -1,5 +1,6 @@
 using System.Drawing;
 using FehVideoOcr;
+using FehOcr.Common;
 using SnippingToolOcr;
 
 namespace FehVideoOcrTest;
@@ -12,9 +13,9 @@ public class HeroEpithetTests
     {
         var directory = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../Resources/HeroSequence"));
         using var classifier = new HeroIconClassifier();
-        var heroes = HeroInfoExtractor.ExtractHeroInfos(Directory.GetFiles(directory).Order(StringComparer.Ordinal), classifier)
+        var heroes = HeroInfoExtractor.ExtractHeroInfos(Directory.GetFiles(directory).Order(StringComparer.Ordinal).Select(x => (ImageSource)x), classifier)
             .Where(x => x.Hero != null)
-            .Select(x => $"{string.Join("+", x.Paths.Select(Path.GetFileName))} {x.Hero!.Epithet} {x.Hero.WeaponType} {x.Hero.MoveType} {(x.Hero.Season == "" ? "" : x.Hero.Name)} {x.Hero.Season}".TrimEnd())
+            .Select(x => $"{string.Join("+", x.ImageNames.Select(Path.GetFileName))} {x.Hero!.Epithet} {x.Hero.WeaponType} {x.Hero.MoveType} {(x.Hero.Season == "" ? "" : x.Hero.Name)} {x.Hero.Season}".TrimEnd())
             .ToArray();
 
         CollectionAssert.AreEqual(new[]

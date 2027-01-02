@@ -6,7 +6,7 @@ using Microsoft.Web.WebView2.Wpf;
 namespace FehOcr.Common;
 
 /// <summary>
-/// ページ内の動画を一定間隔で送りながら、場面ごとに1枚ずつ保存する。
+/// ページ内の動画を一定間隔で送りながら、場面ごとに1枚ずつ取り出す。
 /// 画面ではなく動画のフレームを直接取り出すため、表示サイズや再生ボタンの影響を受けない。
 /// </summary>
 public sealed class VideoCaptureService
@@ -94,13 +94,13 @@ public sealed class VideoCaptureService
     private sealed record OriginalState(double Time, bool Muted, bool Paused, string Level);
 
     /// <param name="intervalMilliseconds">調べる間隔（動画内の時間）</param>
-    /// <returns>保存した枚数</returns>
-    public async Task<int> RunAsync(WebView2 webView, string directory, int intervalMilliseconds, double threshold,
+    /// <param name="onCaptured">取り出した画像を受け取る処理。表示順に呼ばれるとは限らないが、名前の順に並べると表示順になる</param>
+    /// <returns>取り出した枚数</returns>
+    public async Task<int> RunAsync(WebView2 webView, Action<ImageSource> onCaptured, int intervalMilliseconds, double threshold,
         bool fullSampling, int sampleCount, Func<bool> isRunning, Action<string> log)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(intervalMilliseconds, 1);
         await webView.EnsureCoreWebView2Async();
-        Directory.CreateDirectory(directory);
 
         var page = await WaitUntilReadyAsync(webView, isRunning, log);
         if (page == null)
@@ -111,7 +111,7 @@ public sealed class VideoCaptureService
         var original = await EvaluateAsync<OriginalState>(webView, "begin()");
         try
         {
-            return await CaptureScenesAsync(webView, directory, page, original.Level, intervalMilliseconds,
+            return await CaptureScenesAsync(webView, onCaptured, page, original.Level, intervalMilliseconds,
                 threshold, fullSampling, sampleCount, isRunning, log);
         }
         finally
@@ -128,20 +128,19 @@ public sealed class VideoCaptureService
         }
     }
 
-    private static async Task<int> CaptureScenesAsync(WebView2 webView, string directory, PageState page, string level,
+    private static async Task<int> CaptureScenesAsync(WebView2 webView, Action<ImageSource> onCaptured, PageState page, string level,
         int intervalMilliseconds, double threshold, bool fullSampling, int sampleCount, Func<bool> isRunning, Action<string> log)
     {
         var selector = new StableFrameSelector();
-        var savedCount = 0;
+        TitleFrameSelector[] titleSelectors = [new(TitleFrameSelector.KindTop), new(TitleFrameSelector.NameTop)];
+        var capturedNames = new HashSet<string>();
         var reportedPercent = 0;
         var size = (Width: 0, Height: 0);
 
-        void Save(CapturedFrame? frame)
+        void Capture(CapturedFrame? frame)
         {
-            if (frame == null)
-                return;
-            WebCaptureService.SaveFrame(directory, frame);
-            savedCount++;
+            if (frame != null && capturedNames.Add(frame.Name))
+                onCaptured(frame.ToImage());
         }
 
         // 誤差が溜まらないように、時刻は毎回ミリ秒の整数から計算する
@@ -161,17 +160,28 @@ public sealed class VideoCaptureService
             var name = GetFrameName(page.VideoId, position);
             var image = frame.Image!;
             var captured = await Task.Run(() => WebCaptureService.CreateFrame(Convert.FromBase64String(image), name));
-            Save(selector.Add(captured, threshold, fullSampling, sampleCount));
+            var stable = selector.Add(captured, threshold, fullSampling, sampleCount);
+            Capture(stable);
+            // 静止した場面として取り出せた文字は、もう一度取り出さない
+            foreach (var titleSelector in titleSelectors)
+            {
+                if (stable != null)
+                    titleSelector.Reset();
+                Capture(await Task.Run(() => titleSelector.Add(captured)));
+            }
 
             var percent = (int)(position / (page.Duration * 1000) * 10) * 10;
             if (percent > reportedPercent)
             {
                 reportedPercent = percent;
-                log($"自動キャプチャ: {percent}%（{savedCount}枚保存）");
+                log($"自動キャプチャ: {percent}%（{capturedNames.Count}枚）");
             }
         }
-        Save(selector.Complete());
-        return savedCount;
+        var last = selector.Complete();
+        Capture(last);
+        foreach (var titleSelector in last == null ? titleSelectors : [])
+            Capture(titleSelector.Complete());
+        return capturedNames.Count;
     }
 
     internal static string GetFrameName(string? videoId, long positionMilliseconds)

@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using FehOcr.Common;
 using SnippingToolOcr;
 
 namespace FehVideoOcr;
@@ -18,9 +19,9 @@ internal static class HeroNameReader
     private static readonly float[] s_cvTextHeights = [30, 60];
 
     /// <summary>名前の部分だけを切り出して読む。多数決のため、同じ文字列も重複したまま返す。</summary>
-    public static List<string> Read(string imagePath, RectangleF cvBounds, Ocr ocr)
+    public static List<string> Read(ImageSource source, RectangleF cvBounds, Ocr ocr)
     {
-        using var image = new Bitmap(imagePath);
+        using var image = source.OpenBitmap();
         var area = RectangleF.FromLTRB(0, Math.Max(0, cvBounds.Top - cvBounds.Height * AreaHeightRatio), image.Width, cvBounds.Top);
         var results = new List<string>();
         foreach (var textHeight in s_cvTextHeights)
@@ -41,16 +42,7 @@ internal static class HeroNameReader
             graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
             graphics.DrawImage(image, new RectangleF(PointF.Empty, crop.Size), area, GraphicsUnit.Pixel);
         }
-        var path = Path.Combine(Path.GetTempPath(), $"feh-name-{Guid.NewGuid():N}.png");
-        try
-        {
-            crop.Save(path);
-            return ocr.ConvertToText(path);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        return ocr.ConvertToText(crop);
     }
 
     /// <summary>CVのすぐ上にある、CVより大きな文字の行を返す。</summary>

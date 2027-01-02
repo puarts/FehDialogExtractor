@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Text.RegularExpressions;
+using FehOcr.Common;
 using SnippingToolOcr;
 
 namespace FehVideoOcr;
@@ -21,9 +22,9 @@ internal static partial class HeroEpithetReader
     private static readonly float[] s_angles = [0, 6.5f];
 
     /// <returns>読み取れた候補。二つ名の画像でない場合は空。多数決のため、同じ文字列も重複したまま返す。</returns>
-    public static IReadOnlyList<string> Read(string imagePath, IReadOnlyList<Line> lines, Ocr ocr)
+    public static IReadOnlyList<string> Read(ImageSource source, IReadOnlyList<Line> lines, Ocr ocr)
     {
-        using var image = new Bitmap(imagePath);
+        using var image = source.OpenBitmap();
         var epithetLines = lines.Where(x => IsEpithetLine(x, image.Size)).OrderBy(x => x.Y1).ToList();
         if (epithetLines.Count == 0)
             return [];
@@ -74,18 +75,9 @@ internal static partial class HeroEpithetReader
             graphics.DrawImage(image, 0, 0, image.Width, image.Height);
         }
 
-        var path = Path.Combine(Path.GetTempPath(), $"feh-epithet-{Guid.NewGuid():N}.png");
-        try
-        {
-            crop.Save(path);
-            // 背景の模様が小さな文字として読まれることがあるので、二つ名と同じ大きさの行だけを使う
-            return JoinLines(ocr.ConvertToText(path)
-                .Where(x => GetTextHeight(x) > textHeight * 0.6f && JapaneseRegex().IsMatch(x.Text)));
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        // 背景の模様が小さな文字として読まれることがあるので、二つ名と同じ大きさの行だけを使う
+        return JoinLines(ocr.ConvertToText(crop)
+            .Where(x => GetTextHeight(x) > textHeight * 0.6f && JapaneseRegex().IsMatch(x.Text)));
     }
 
     private static float GetTextHeight(Line line) => line.Y4 - line.Y1;

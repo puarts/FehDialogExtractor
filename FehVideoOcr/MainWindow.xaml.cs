@@ -80,24 +80,25 @@ public partial class MainWindow : Window
     }
 
     private async void Capture_Click(object sender, RoutedEventArgs e) =>
-        await RunCaptureAsync(CaptureButton, "キャプチャ停止", async (directory, interval, threshold, sampleCount) =>
+        await RunCaptureAsync(CaptureButton, "キャプチャ停止", true, async (directory, interval, threshold, sampleCount) =>
         {
-            await _captureService.RunAsync(WebView, directory, interval, () => _isCapturing,
+            await _captureService.RunAsync(WebView, directory!, interval, () => _isCapturing,
                 () => CorrelationCheck.IsChecked == true, () => threshold,
                 () => FullSamplingCheck.IsChecked == true, () => sampleCount);
             Log("キャプチャを終了しました。");
         });
 
     private async void VideoCapture_Click(object sender, RoutedEventArgs e) =>
-        await RunCaptureAsync(VideoCaptureButton, "自動キャプチャ停止", async (directory, interval, threshold, sampleCount) =>
+        await RunCaptureAsync(VideoCaptureButton, "自動キャプチャ停止", true, async (directory, interval, threshold, sampleCount) =>
         {
-            var savedCount = await _videoCaptureService.RunAsync(WebView, directory, interval, threshold,
+            var savedCount = await _videoCaptureService.RunAsync(WebView, x => x.Save(directory!), interval, threshold,
                 FullSamplingCheck.IsChecked == true, sampleCount, () => _isCapturing, Log);
             Log($"自動キャプチャを{(_isCapturing ? "完了" : "中止")}しました: {savedCount}枚保存");
         });
 
     /// <summary>キャプチャを開始する。実行中に同じボタンが押された場合は停止する。</summary>
-    private async Task RunCaptureAsync(Button button, string stopText, Func<string, int, double, int, Task> capture)
+    /// <param name="savesImages">false の場合は保存先のフォルダを作らず、capture には null を渡す</param>
+    private async Task RunCaptureAsync(Button button, string stopText, bool savesImages, Func<string?, int, double, int, Task> capture)
     {
         if (_captureActive)
         {
@@ -112,14 +113,14 @@ public partial class MainWindow : Window
         var startText = button.Content;
         try
         {
-            _captureDirectory = WebCaptureService.ResolveDirectory(OutputBox.Text);
+            _captureDirectory = savesImages ? WebCaptureService.ResolveDirectory(OutputBox.Text) : null;
             _captureActive = true;
             _isCapturing = true;
             CaptureSettingsPanel.IsEnabled = false;
             CaptureButton.IsEnabled = VideoCaptureButton.IsEnabled = VideoRegisterButton.IsEnabled = false;
             button.IsEnabled = true;
             button.Content = stopText;
-            Log($"キャプチャ開始: {_captureDirectory}");
+            Log($"キャプチャ開始: {_captureDirectory ?? "画像は保存しません"}");
             await capture(_captureDirectory, interval, threshold, sampleCount);
         }
         catch (Exception exception)
@@ -244,32 +245,62 @@ public partial class MainWindow : Window
     {
         var folder = SelectFolder("キャプチャ画像のフォルダを選択してください");
         if (folder == null || SelectDatabases() is not var (heroDbPath, skillDbPath)) return;
-        await RegisterAsync(folder, heroDbPath, skillDbPath);
+        if (!BeginWork()) return;
+        try
+        {
+            // 二つ名とスキルは前後の画像から読み取るので、表示順（ファイル名の順）に処理する
+            var images = Directory.GetFiles(folder, "*.png").Order(StringComparer.OrdinalIgnoreCase).Select(x => (ImageSource)x).ToList();
+            await RegisterAsync(images, heroDbPath, skillDbPath);
+        }
+        catch (Exception exception)
+        {
+            Log($"画像フォルダを読み込めませんでした: {exception.Message}");
+        }
+        finally { EndWork(); }
     }
 
     private async void VideoRegister_Click(object sender, RoutedEventArgs e)
     {
-        string? directory = null;
-        (string HeroDbPath, string? SkillDbPath) databases = default;
-        if (!_captureActive)
+        if (_captureActive)
         {
-            if (_isBusy || SelectDatabases() is not { } selected) return;
-            databases = selected;
+            // 実行中なので停止するだけ。登録は、キャプチャを始めたときの呼び出しが続けて行う
+            await CaptureVideoAsync([]);
+            return;
+        }
+        if (_isBusy || SelectDatabases() is not var (heroDbPath, skillDbPath)) return;
+        // キャプチャした画像はメモリ上にしかないので、ほかの処理と重なって登録できなくなることがないようにする
+        if (!BeginWork()) return;
+        try
+        {
             // 入力したURLをまだ開いていなければ開く。ページ内のリンクから動画を選んだ場合は、表示中の動画を使う
             if (UrlBox.Text.Trim() != _navigatedUrl && !await NavigateAsync()) return;
+            var images = new List<ImageSource>();
+            if (await CaptureVideoAsync(images))
+                await RegisterAsync(images.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToList(), heroDbPath, skillDbPath);
         }
-        await RunCaptureAsync(VideoRegisterButton, "自動キャプチャ停止", async (outputDirectory, interval, threshold, sampleCount) =>
+        finally { EndWork(); }
+    }
+
+    /// <summary>動画の画像をメモリ上に集める。デバッグ用の設定が有効な場合だけ、フォルダにも保存する。</summary>
+    /// <returns>最後までキャプチャできた場合は true。</returns>
+    private async Task<bool> CaptureVideoAsync(List<ImageSource> images)
+    {
+        var isCompleted = false;
+        var savesImages = SaveImagesCheck.IsChecked == true;
+        await RunCaptureAsync(VideoRegisterButton, "自動キャプチャ停止", savesImages, async (outputDirectory, interval, threshold, sampleCount) =>
         {
             // 以前のキャプチャ画像が混ざらないように、毎回新しいフォルダに保存する
-            var videoDirectory = Path.Combine(outputDirectory, $"video-{DateTime.Now:yyyyMMdd-HHmmss}");
-            var savedCount = await _videoCaptureService.RunAsync(WebView, videoDirectory, interval, threshold,
-                FullSamplingCheck.IsChecked == true, sampleCount, () => _isCapturing, Log);
-            Log($"自動キャプチャを{(_isCapturing ? "完了" : "中止")}しました: {savedCount}枚保存（{videoDirectory}）");
-            if (_isCapturing)
-                directory = videoDirectory;
+            var directory = outputDirectory is null ? null : Path.Combine(outputDirectory, $"video-{DateTime.Now:yyyyMMdd-HHmmss}");
+            var count = await _videoCaptureService.RunAsync(WebView, image =>
+            {
+                images.Add(image);
+                if (directory != null)
+                    image.Save(directory);
+            }, interval, threshold, FullSamplingCheck.IsChecked == true, sampleCount, () => _isCapturing, Log);
+            Log($"自動キャプチャを{(_isCapturing ? "完了" : "中止")}しました: {count}枚{(directory is null ? "" : $"（保存先: {directory}）")}");
+            isCompleted = _isCapturing;
         });
-        if (directory != null)
-            await RegisterAsync(directory, databases.HeroDbPath, databases.SkillDbPath);
+        return isCompleted;
     }
 
     /// <summary>登録先の英雄DBを選ぶ。スキルDBは同じフォルダから探し、なければ選んでもらう。</summary>
@@ -288,33 +319,26 @@ public partial class MainWindow : Window
         return (heroDialog.FileName, skillDbPath);
     }
 
-    private async Task RegisterAsync(string folder, string heroDbPath, string? skillDbPath)
+    /// <param name="images">表示順に並んだ画像</param>
+    private async Task RegisterAsync(IReadOnlyList<ImageSource> images, string heroDbPath, string? skillDbPath)
     {
-        if (!BeginWork())
-        {
-            Log("ほかの処理中のため登録できませんでした。終わってから「英雄とスキルを登録」を実行してください。");
-            return;
-        }
         try
         {
             Log($"英雄DB: {heroDbPath}");
             Log($"スキルDB: {skillDbPath}");
             IProgress<string> progress = new Progress<string>(Log);
-            // 二つ名とスキルは前後の画像から読み取るので、表示順（ファイル名の順）に処理する
-            var paths = Directory.GetFiles(folder, "*.png").Order(StringComparer.OrdinalIgnoreCase).ToList();
-            var result = await Task.Run(() => HeroSkillRegistrar.Register(paths, heroDbPath, skillDbPath, progress.Report));
+            var result = await Task.Run(() => HeroSkillRegistrar.Register(images, heroDbPath, skillDbPath, progress.Report));
             var sections = result.Details.ToList();
             if (result.Messages.Count > 0)
                 sections.Insert(0, string.Join(Environment.NewLine, result.Messages.Select(x => $"・{x}").Prepend("【確認してください】")));
             ResultBox.Text = string.Join(Environment.NewLine + Environment.NewLine, sections);
-            Log($"登録処理完了: 英雄{result.AddedHeroCount}件登録、{result.FilledHeroCount}件スキル追記、スキル{result.AddedSkillCount}件登録"
+            Log($"登録処理完了: 英雄{result.AddedHeroCount}件登録、{result.FilledHeroCount}件追記、スキル{result.AddedSkillCount}件登録"
                 + (result.Messages.Count > 0 ? $"。確認してほしい点が{result.Messages.Count}件あります（右の欄に表示）" : ""));
         }
         catch (Exception exception)
         {
             Log($"登録に失敗しました: {exception.Message}");
         }
-        finally { EndWork(); }
     }
 
     private void BrowseOutput_Click(object sender, RoutedEventArgs e)
@@ -388,6 +412,7 @@ public partial class MainWindow : Window
         FullSamplingCheck.IsChecked = settings.IsCaptureFullPixelSampling ?? false;
         ThresholdBox.Text = (settings.CaptureCorrelationThreshold ?? 0.925).ToString(CultureInfo.CurrentCulture);
         SampleCountBox.Text = (settings.CaptureTargetSampleCount ?? 4096).ToString(CultureInfo.CurrentCulture);
+        SaveImagesCheck.IsChecked = settings.IsCaptureImageSavingEnabled ?? false;
     }
 
     private void MainWindow_Closing(object? sender, CancelEventArgs e)
@@ -417,6 +442,7 @@ public partial class MainWindow : Window
                 IsCaptureFullPixelSampling = FullSamplingCheck.IsChecked,
                 CaptureCorrelationThreshold = threshold,
                 CaptureTargetSampleCount = sampleCount,
+                IsCaptureImageSavingEnabled = SaveImagesCheck.IsChecked,
             };
             File.WriteAllText(_settingsPath, JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true }));
         }
@@ -436,5 +462,6 @@ public partial class MainWindow : Window
         public bool? IsCaptureFullPixelSampling { get; set; }
         public double? CaptureCorrelationThreshold { get; set; }
         public int? CaptureTargetSampleCount { get; set; }
+        public bool? IsCaptureImageSavingEnabled { get; set; }
     }
 }

@@ -54,13 +54,15 @@ Namespaces do not follow projects: `OcrService` (in `FehOcr.Common`) and `SkillI
 
 ### Capture
 
-`WebCaptureService.RunAsync` screenshots a WebView2 at an interval. With correlation enabled it compares 160x90 grayscale thumbnails and saves a frame only after it has stayed stable for at least one comparison and then changed (or capture stopped), giving one image per scene. Settings are passed as `Func<>` so they can change during capture.
+`WebCaptureService.RunAsync` screenshots a WebView2 at an interval. With correlation enabled it compares 160x90 grayscale thumbnails and saves a frame only after it has stayed stable for at least one comparison and then changed (or capture stopped), giving one image per scene. Settings are passed as `Func<>` so they can change during capture. It always saves to a folder.
 
-`VideoCaptureService.RunAsync` instead seeks the page's `<video>` element and copies frames through a canvas, so window size and playback do not matter. Both share `StableFrameSelector`. Its script runs through the DevTools `Runtime.evaluate` call because `ExecuteScriptAsync` does not await promises. YouTube picks a low resolution for small players, so the script requests 1080p through the undocumented `movie_player` API, and a frame is only accepted once both time and resolution match (the first frame after a quality switch is stale).
+`VideoCaptureService.RunAsync` instead seeks the page's `<video>` element and copies frames through a canvas, so window size and playback do not matter. It hands each frame to a callback as an in-memory `ImageSource` and writes nothing itself. 「動画から英雄とスキルを登録」 keeps the frames in memory and saves them only when the debug option (`IsCaptureImageSavingEnabled`, off by default) is on. Frames may arrive out of order; sort by `Name`. Both share `StableFrameSelector`. Some screens never become stable because the background keeps moving (the 「魔器英雄 参戦!」 title, hero images with drifting particles), so `VideoCaptureService` also uses `TitleFrameSelector`, which looks for static text edges in two fixed bands. Its script runs through the DevTools `Runtime.evaluate` call because `ExecuteScriptAsync` does not await promises. YouTube picks a low resolution for small players, so the script requests 1080p through the undocumented `movie_player` API, and a frame is only accepted once both time and resolution match (the first frame after a quality switch is stale).
 
 ### OCR
 
 `OcrService.ExtractTextFromImage` dispatches on `OcrMethod` (Tesseract, WinRT, AzureVision, SnippingToolOcr). SnippingToolOcr is the default in the UI and the only engine used for skill extraction, because it returns line coordinates. It calls `oneocr.dll` from the installed Windows Snipping Tool.
+
+Readers take an `ImageSource` (a file path converts implicitly, or PNG bytes in memory) and call the `ConvertToText` extensions in `OcrExtensions`, which never write temporary files. Do not use `Ocr.ConvertToText(string)` from the sibling project: it leaks about 100 MB per call by reloading the model, and it rescales images that are not 96 DPI.
 
 ### Skill extraction (FehVideoOcr)
 
@@ -70,7 +72,7 @@ Namespaces do not follow projects: `OcrService` (in `FehOcr.Common`) and `SkillI
 4. `ExtractedMessage.ToString()` joins wrapped lines and fixes common misreadings using the tables at the top of that class.
 5. `ExtractSkillInfos` is a state machine over messages that recognises might, range, special count and passive A/B/C icons, including the characters those icons are commonly misread as.
 
-Line grouping uses pixel thresholds tuned for screen captures about 1000px high. Larger images (1080x1920 from `VideoCaptureService`) scale those thresholds and use a higher dark-pixel threshold, because more of the dimmed background becomes readable. The preprocessed image is written next to the executable under the source file's name, so parallel runs need distinct file names.
+Line grouping uses pixel thresholds tuned for screen captures about 1000px high. Larger images (1080x1920 from `VideoCaptureService`) scale those thresholds and use a higher dark-pixel threshold, because more of the dimmed background becomes readable.
 
 OCR accuracy fixes usually mean adding to these tables and prefix sets; each entry affects every image, so rerun `SnippingToolOcrTest`.
 
@@ -84,9 +86,11 @@ Capture often saves the same hero several times because only the background colo
 
 Legendary (伝承) and mythic (神階) heroes have a season icon at the top right. `ClassifySeason` matches only the centre of the icon, because the rim colour varies between heroes and another icon overlaps it, and uses a stricter threshold since most heroes have no such icon. The season sets `name` (`伝承○○` / `神階○○`), `special_type` (`|伝承風|`; 大地 is written 地) and `how_to_get`.
 
+The hero kind comes from the 「魔器英雄 参戦!」 title shown before the epithet (`HeroKindReader`), linked to the next hero by `HeroEpithetTracker`. It sets the `name` prefix, `special_type` and `how_to_get`. 超英雄 is different: it is shown once at the start, applies to every hero in the video, can combine with another kind (`|魔器|` + 超英雄), and its name prefix (浴衣 etc.) is never shown. 新英雄 is likewise shown once and sets `how_to_get` to ガチャ for heroes without a kind. 比翼 and 双界 have no title; they are recognised by the 「比翼スキル」/「双界スキル」 panel after the hero image. 救世 heroes have legendary season icons (`|救世火|`), so the displayed kind takes precedence over the season.
+
 The epithet (二つ名, `epithet` column) is not on the hero image but on the image shown just before it. `ExtractHeroInfos` therefore needs images in display order: `HeroEpithetReader` recognises the slanted one- or two-line text by angle and position and votes over several crops, and `HeroEpithetTracker` links it to the following hero, or to none if too many other images lie between.
 
-Skills come from the 「習得可能スキル」 screens shown between a hero's image and the next hero's. `HeroSkillReader` does not reuse `SkillInfoExtractor`, which loses some names; it takes only the large text lines, strips misread icons, and matches names against the skills DB. New skills are normally not registered yet, so when nothing matches it re-reads crops at several sizes and `Decide` votes: a stable reading is a new skill even if it resembles a registered one (柔剣4 / 剛剣4), an unstable one is corrected. Names differing in stat characters or digits (攻撃/速さ, 3/4) are different skills, so they are never corrected into each other. A second weapon means a hero image was missed, so those screens are returned as a `HeroScene` without a hero. Heroes do not necessarily have every skill type, so gaps are normal and must not be reported. `skills` is stored as `|武器|補助|奥義|A|B|C|`. It is the only column filled in on registered rows, and only when empty, because existing values include later additions.
+Skills come from the 「習得可能スキル」 screens shown between a hero's image and the next hero's. `HeroSkillReader` does not reuse `SkillInfoExtractor`, which loses some names; it takes only the large text lines, strips misread icons, and matches names against the skills DB. New skills are normally not registered yet, so when nothing matches it re-reads crops at several sizes and `Decide` votes: a stable reading is a new skill even if it resembles a registered one (柔剣4 / 剛剣4), an unstable one is corrected. Names differing in stat characters, digits or 初撃/追撃 are different skills, so they are never corrected into each other. When readings disagree, one whose parts around 「・」 occur in registered skills wins, and `Merge` decides again from the readings of all images showing the same skill. A second weapon means a hero image was missed, so those screens are returned as a `HeroScene` without a hero. Heroes do not necessarily have every skill type, so gaps are normal and must not be reported. `skills` is stored as `|武器|補助|奥義|A|B|C|`. On registered rows only `skills`, `special_type` and `how_to_get` are filled in, and only when empty, because existing values include later additions.
 
 `HeroOriginDetector` reads the game title logos at the top. Their subtitles are tiny and misread in consistent ways (覚醒 → 党醒), so it re-reads an enlarged crop and picks the known title with the most matching characters, returning nothing when titles cannot be told apart. New games must be added to its tables. When no logo is readable, the origin comes from `HeroReferenceData` if the character's series decide it, then from `EstimateOriginsFromSqlite3Db` (registered heroes with the same name and voice actor).
 
@@ -96,7 +100,7 @@ Skills come from the 「習得可能スキル」 screens shown between a hero's 
 
 ### Joint registration (FehVideoOcr)
 
-`HeroSkillRegistrar.Register` is the entry point for both 「動画から英雄とスキルを登録」 (capture, then register) and the image-folder button. In one pass it writes new skills to the skills DB and heroes to the heroes DB, always with the same skill name. Names come from `HeroSkillReader`; description, count and might come from `SkillInfoExtractor`, matched by `FindSkillInfo`, and are filled in from `HeroSkill.DescriptionLines` / `Count` when that misses them.
+`HeroSkillRegistrar.Register` is the entry point for both 「動画から英雄とスキルを登録」 (capture to memory, then register) and the image-folder button. In one pass it writes new skills to the skills DB and heroes to the heroes DB, always with the same skill name. Names come from `HeroSkillReader`; description, count and might come from `SkillInfoExtractor`, matched by `FindSkillInfo`, and are filled in from `HeroSkill.DescriptionLines` / `Count` when that misses them.
 
 Anything the user should double-check goes into `RegistrationResult.Messages` and is shown in the tool, never written to a DB.
 
@@ -104,7 +108,7 @@ Anything the user should double-check goes into `RegistrationResult.Messages` an
 
 ### Databases
 
-Both importers write to an existing database chosen by the user and never create tables. Rows that already exist are skipped, not updated (except an empty `heroes.skills`). `AddSkillRowsToSqlite3Db` stores `-1` as NULL. The Shadows importer reads the actual columns of `disciples` and `magics` and fills only those that exist.
+Both importers write to an existing database chosen by the user and never create tables. Rows that already exist are skipped, not updated (except empty `skills`, `special_type` and `how_to_get` in `heroes`). `AddSkillRowsToSqlite3Db` stores `-1` as NULL. The Shadows importer reads the actual columns of `disciples` and `magics` and fills only those that exist.
 
 ### User settings
 

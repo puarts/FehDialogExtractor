@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Text.RegularExpressions;
 using FehDialogExtractor.Sevices;
+using FehOcr.Common;
 using Microsoft.Data.Sqlite;
 using SnippingToolOcr;
 
@@ -19,19 +20,40 @@ public sealed record HeroInfo(
     /// <summary>二つ名（「最後の眷属」など）。読み取れなかった場合は空。</summary>
     public string Epithet { get; init; } = "";
 
-    /// <summary>伝承英雄（火・水・地・風）と神階英雄（光・闇・天・理）のシーズン。それ以外の英雄は空。</summary>
+    /// <summary>二つ名の前に表示された種類（「魔器」「響心」など）。表示されなかった場合は空。</summary>
+    public string DisplayedKind { get; init; } = "";
+
+    /// <summary>超英雄かどうか。「浴衣」などを含む正式な名前は画像に表示されない。</summary>
+    public bool IsSeasonalHero { get; init; }
+
+    /// <summary>「新英雄 参戦!」と表示された動画の英雄かどうか。</summary>
+    public bool IsNewHero { get; init; }
+
+    /// <summary>伝承・救世英雄（火・水・地・風）と神階英雄（光・闇・天・理）のシーズン。それ以外の英雄は空。</summary>
     public string Season { get; init; } = "";
 
-    /// <summary>「伝承」または「神階」。それ以外の英雄は空。</summary>
-    public string SeasonalKind => Season switch
+    /// <summary>「魔器」「伝承」など。通常の英雄は空。表示を読み取れなかった場合はシーズンから決める。</summary>
+    public string Kind => DisplayedKind != "" ? DisplayedKind : Season switch
     {
         "火" or "水" or "地" or "風" => "伝承",
         "光" or "闇" or "天" or "理" => "神階",
         _ => "",
     };
 
-    /// <summary>DBに登録する名前。伝承英雄と神階英雄以外は、画像だけでは「浴衣」などの接頭辞が分からない。</summary>
-    public string Name => SeasonalKind + PureName;
+    /// <summary>DBの special_type 列の値。シーズンを読み取れなかった伝承英雄などは空。</summary>
+    public string SpecialType => Kind is "伝承" or "神階" or "救世" ? (Season == "" ? "" : Kind + Season) : Kind;
+
+    /// <summary>DBの how_to_get 列の値。種類が分からない場合は空。</summary>
+    public string HowToGet => IsSeasonalHero ? "超英雄" : Kind switch
+    {
+        "" => IsNewHero ? "ガチャ" : "",
+        "伝承" or "神階" => Kind + "英雄ガチャ",
+        "開花" or "双界" or "比翼" => "ガチャ",
+        _ => Kind + "英雄",
+    };
+
+    /// <summary>DBに登録する名前。超英雄の名前は種類ではなく「浴衣」などで始まるが、画像だけでは分からない。</summary>
+    public string Name => IsSeasonalHero ? PureName : Kind + PureName;
 
     /// <summary>原作タイトル。判定できなかった場合は空。</summary>
     public IReadOnlyList<string> Origins { get; init; } = [];
@@ -57,8 +79,8 @@ public sealed record HeroInfo(
     };
 }
 
-/// <summary>1人の英雄に使った画像とその情報。Hero が null で Skills がある場合は、紹介画像を読み取れなかった英雄のスキル。</summary>
-public sealed record HeroScene(IReadOnlyList<string> Paths, HeroInfo? Hero)
+/// <summary>1人の英雄に使った画像の名前とその情報。Hero が null で Skills がある場合は、紹介画像を読み取れなかった英雄のスキル。</summary>
+public sealed record HeroScene(IReadOnlyList<string> ImageNames, HeroInfo? Hero)
 {
     public IReadOnlyList<HeroSkill> Skills { get; init; } = [];
 }
@@ -70,6 +92,11 @@ public sealed record RegisteredHero(string Name, string Epithet, string Illustra
 
     /// <summary>DBの skills 列の値（「|武器|奥義|」など）。未登録の場合は空。</summary>
     public string Skills { get; init; } = "";
+
+    /// <summary>DBの special_type 列の値（「|魔器|」など）。未登録の場合は空。</summary>
+    public string SpecialType { get; init; } = "";
+
+    public string HowToGet { get; init; } = "";
 }
 
 public static partial class HeroInfoExtractor
@@ -79,16 +106,21 @@ public static partial class HeroInfoExtractor
     // シーズンアイコンはない英雄のほうが多い。ある画像では0.92以上、ない画像では0.7以下になる
     private const double SeasonScoreThreshold = 0.82;
 
+    // 伝承英雄などと分かっていればアイコンは必ずあるので、ほかのアイコンに隠れて一致度が下がったものも認める
+    private const double KnownKindSeasonScoreThreshold = 0.6;
+
+    private static readonly Dictionary<string, string> s_kindSeasons = new() { ["伝承"] = "火水地風", ["救世"] = "火水地風", ["神階"] = "光闇天理" };
+
     /// <summary>キャラクター紹介画像でない場合は null を返す。</summary>
     /// <param name="referenceData">指定した場合、登録済みの名前を使ってOCR結果を補正する</param>
     public static HeroInfo? ExtractHeroInfo(
-        string imagePath, HeroIconClassifier classifier, HeroReferenceData? referenceData = null)
+        ImageSource source, HeroIconClassifier classifier, HeroReferenceData? referenceData = null)
     {
         var ocr = new Ocr();
         if (!ocr.IsAvailable)
             throw new InvalidOperationException("SnippingToolOcr is not available. Snipping Tool may not be installed.");
 
-        return ReadImage(imagePath, ocr.ConvertToText(imagePath), ocr, classifier) is { } image
+        return ReadImage(source, ocr.ConvertToText(source), ocr, classifier) is { } image
             ? MergeImages([image], ocr, referenceData)
             : null;
     }
@@ -99,7 +131,7 @@ public static partial class HeroInfoExtractor
     /// 使わなかった画像は Hero が null、Skills が空になる。
     /// </summary>
     public static IEnumerable<HeroScene> ExtractHeroInfos(
-        IEnumerable<string> imagePaths, HeroIconClassifier classifier, HeroReferenceData? referenceData = null)
+        IEnumerable<ImageSource> sources, HeroIconClassifier classifier, HeroReferenceData? referenceData = null)
     {
         var ocr = new Ocr();
         if (!ocr.IsAvailable)
@@ -107,41 +139,55 @@ public static partial class HeroInfoExtractor
 
         var tracker = new HeroEpithetTracker();
         var images = new List<HeroImage>();
-        var skillPaths = new List<string>();
+        var skillImageNames = new List<string>();
         var skills = new List<HeroSkill>();
         HeroInfo? hero = null;
+        // 次の英雄の種類が表示されたら、それ以降の「比翼スキル」などは次の英雄のもの。
+        // 二つ名は、戦闘画面の文字を誤って読むことがあるので使わない
+        var isNextHeroStarted = false;
 
         HeroInfo CreateHero()
         {
             var merged = MergeImages(images, ocr, referenceData);
-            return merged with { Epithet = tracker.GetEpithet(merged.PureName) };
+            return merged with
+            {
+                Season = merged.Season == "" && s_kindSeasons.TryGetValue(tracker.GetKind(merged.PureName), out var seasons)
+                    ? GetBestType(images.Select(x => x.Season).Where(x => x.Type != "" && seasons.Contains(x.Type)), KnownKindSeasonScoreThreshold)
+                    : merged.Season,
+                Epithet = tracker.GetEpithet(merged.PureName),
+                DisplayedKind = tracker.GetKind(merged.PureName),
+                IsSeasonalHero = tracker.IsSeasonalHero,
+                IsNewHero = tracker.IsNewHero,
+            };
         }
 
         // 紹介画像がない場合は、スキルだけを返す
         HeroScene CompleteHero()
         {
             var result = images.Count == 0 ? null : hero ?? CreateHero();
-            var merged = HeroSkillReader.Merge(skills);
-            string[] paths = [.. images.Select(x => x.Path), .. skillPaths];
+            var merged = HeroSkillReader.Merge(skills, referenceData);
+            string[] imageNames = [.. images.Select(x => x.Source.Name), .. skillImageNames];
             images.Clear();
-            skillPaths.Clear();
+            skillImageNames.Clear();
             skills.Clear();
             hero = null;
-            return new HeroScene(paths, result is null ? null : result with { Skills = merged.Select(x => x.Name).ToList() })
+            isNextHeroStarted = false;
+            return new HeroScene(imageNames, result is null ? null : result with { Skills = merged.Select(x => x.Name).ToList() })
             {
                 Skills = merged,
             };
         }
 
-        foreach (var path in imagePaths)
+        foreach (var source in sources)
         {
-            var lines = ocr.ConvertToText(path);
-            if (ReadImage(path, lines, ocr, classifier) is { } image)
+            var lines = ocr.ConvertToText(source);
+            if (ReadImage(source, lines, ocr, classifier) is { } image)
             {
-                if (skillPaths.Count > 0 || (images.Count > 0 && !IsSameHero(images, image)))
+                if (skillImageNames.Count > 0 || (images.Count > 0 && !IsSameHero(images, image)))
                     yield return CompleteHero();
                 images.Add(image);
                 hero = null;
+                isNextHeroStarted = false;
                 continue;
             }
 
@@ -150,18 +196,32 @@ public static partial class HeroInfoExtractor
                 hero ??= CreateHero();
             if (SkillInfoExtractor.IsSkillInfoImage(lines))
             {
-                var newSkills = HeroSkillReader.Read(path, lines, ocr, referenceData);
+                var newSkills = HeroSkillReader.Read(source, lines, ocr, referenceData);
                 // 武器が2つあれば、紹介画像を認識できなかった別の英雄のスキル
                 if (HasOtherWeapon(skills, newSkills))
                     yield return CompleteHero();
                 skills.AddRange(newSkills);
-                skillPaths.Add(path);
+                skillImageNames.Add(source.Name);
                 continue;
             }
-            tracker.AddOtherImage(HeroEpithetReader.Read(path, lines, ocr));
-            yield return new HeroScene([path], null);
+            if (HeroKindReader.ReadDuoSkill(lines) is { Length: > 0 } duoKind)
+            {
+                if (hero is { DisplayedKind: "" } && !isNextHeroStarted)
+                    hero = hero with { DisplayedKind = duoKind };
+                tracker.AddOtherImage([]);
+            }
+            else if (HeroKindReader.Read(lines, source.GetSize()) is { Length: > 0 } kind)
+            {
+                tracker.AddKindImage(kind);
+                isNextHeroStarted = true;
+            }
+            else
+            {
+                tracker.AddOtherImage(HeroEpithetReader.Read(source, lines, ocr));
+            }
+            yield return new HeroScene([source.Name], null);
         }
-        if (images.Count > 0 || skillPaths.Count > 0)
+        if (images.Count > 0 || skillImageNames.Count > 0)
             yield return CompleteHero();
     }
 
@@ -171,7 +231,7 @@ public static partial class HeroInfoExtractor
 
     /// <summary>1枚の紹介画像から読み取った、補正前の情報。</summary>
     internal sealed record HeroImage(
-        string Path,
+        ImageSource Source,
         IReadOnlyList<Line> Lines,
         RectangleF NameBounds,
         IReadOnlyList<string> Names,
@@ -181,16 +241,16 @@ public static partial class HeroInfoExtractor
         IconMatch Move,
         IconMatch Season);
 
-    private static HeroImage? ReadImage(string path, IReadOnlyList<Line> lines, Ocr ocr, HeroIconClassifier classifier)
+    private static HeroImage? ReadImage(ImageSource source, IReadOnlyList<Line> lines, Ocr ocr, HeroIconClassifier classifier)
     {
         if (ParseLines(lines) is not var (hero, nameBounds))
             return null;
 
         var cvBounds = GetBounds(lines.First(x => CvRegex().IsMatch(x.Text)));
-        var (weapon, move) = classifier.Classify(path, nameBounds);
-        var season = classifier.ClassifySeason(path, nameBounds);
+        var (weapon, move) = classifier.Classify(source, nameBounds);
+        var season = classifier.ClassifySeason(source, nameBounds);
         Console.WriteLine($"{hero.PureName}: {weapon}, {move}, {season}");
-        return new HeroImage(path, lines, nameBounds, [hero.PureName, .. HeroNameReader.Read(path, cvBounds, ocr)],
+        return new HeroImage(source, lines, nameBounds, [hero.PureName, .. HeroNameReader.Read(source, cvBounds, ocr)],
             hero.Cvs, hero.Illustrators, weapon, move, season);
     }
 
@@ -208,7 +268,7 @@ public static partial class HeroInfoExtractor
         var names = images.SelectMany(x => x.Names).ToList();
         var (name, nameCount) = HeroNameReader.Vote(names, x => referenceData?.IsKnownCharacter(x) ?? false);
         var origins = images
-            .Select(x => HeroOriginDetector.Detect(x.Path, x.Lines, x.NameBounds, ocr, referenceData?.GetOrigins(name) ?? []))
+            .Select(x => HeroOriginDetector.Detect(x.Source, x.Lines, x.NameBounds, ocr, referenceData?.GetOrigins(name) ?? []))
             .Where(x => x.Count > 0);
         var hero = new HeroInfo(
             name,
@@ -309,8 +369,8 @@ public static partial class HeroInfoExtractor
 
     /// <summary>
     /// 英雄を heroes テーブルに追加する。登録済みの場合は何もせず false を返す。
-    /// 伝承英雄と神階英雄の name は「伝承○○」「神階○○」とする。
-    /// それ以外は画像に「浴衣」などを含む正式な名前がないため、認識した名前を仮に入れる。
+    /// 特殊な英雄の name は「伝承○○」「魔器○○」などとする。
+    /// 超英雄などは画像に「浴衣」などを含む正式な名前がないため、認識した名前を仮に入れる。
     /// </summary>
     public static bool AddHeroToSqlite3Db(HeroInfo hero, string dbPath)
     {
@@ -338,8 +398,8 @@ public static partial class HeroInfoExtractor
         command.Parameters.AddWithValue("@moveType", hero.MoveType);
         command.Parameters.AddWithValue("@type", hero.Color);
         command.Parameters.AddWithValue("@origin", string.Join('|', hero.Origins));
-        command.Parameters.AddWithValue("@specialType", hero.Season == "" ? DBNull.Value : ToDbList([hero.SeasonalKind + hero.Season]));
-        command.Parameters.AddWithValue("@howToGet", hero.Season == "" ? DBNull.Value : hero.SeasonalKind + "英雄ガチャ");
+        command.Parameters.AddWithValue("@specialType", hero.SpecialType == "" ? DBNull.Value : ToDbList([hero.SpecialType]));
+        command.Parameters.AddWithValue("@howToGet", hero.HowToGet == "" ? DBNull.Value : hero.HowToGet);
         command.Parameters.AddWithValue("@skills", hero.Skills.Count == 0 ? DBNull.Value : ToDbList(hero.Skills));
         return command.ExecuteNonQuery() > 0;
     }
@@ -371,6 +431,33 @@ public static partial class HeroInfoExtractor
         return command.ExecuteNonQuery() > 0;
     }
 
+    /// <summary>登録済みの英雄の special_type と how_to_get が空なら追記する。すでに入っている値は変更しない。</summary>
+    /// <returns>追記した列名</returns>
+    public static IReadOnlyList<string> FillKindInSqlite3Db(HeroInfo hero, string dbPath)
+    {
+        if (!hero.IsNameReliable)
+            return [];
+        using var connection = new SqliteConnection($"Data Source={dbPath};Mode=ReadWrite");
+        connection.Open();
+        if (FindSameHero(ReadSameTypeHeroes(connection, hero), hero) is not { } registered)
+            return [];
+        var filled = new List<string>();
+        foreach (var (column, value) in new[]
+        {
+            ("special_type", hero.SpecialType == "" ? "" : ToDbList([hero.SpecialType])),
+            ("how_to_get", hero.HowToGet),
+        })
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = $"UPDATE heroes SET {column} = @value WHERE id = @id AND coalesce({column}, '') = ''";
+            command.Parameters.AddWithValue("@value", value);
+            command.Parameters.AddWithValue("@id", registered.Id);
+            if (value != "" && command.ExecuteNonQuery() > 0)
+                filled.Add(column);
+        }
+        return filled;
+    }
+
     /// <summary>
     /// 二つ名は、pure_name・武器種・移動タイプが同じ英雄の間で重複しないので、両方に二つ名があればそれで判定する。
     /// 二つ名が分からない場合は、イラストレーターで判定する。
@@ -384,7 +471,9 @@ public static partial class HeroInfoExtractor
         return heroes.FirstOrDefault(x => NormalizeEpithet(x.Epithet) == epithet)
             // 「神竜の王子」と「神竜の王女」のように1文字違いの別人もいるので、似ているだけの場合はイラストレーターも確かめる
             ?? heroes.FirstOrDefault(x => HasSameIllustrator(x, hero)
-                && (x.Epithet == "" || IsSimilarText(NormalizeEpithet(x.Epithet), epithet)));
+                && (x.Epithet == "" || IsSimilarText(NormalizeEpithet(x.Epithet), epithet)
+                    // 2行の二つ名は、1行しか読めないことがある
+                    || (epithet.Length >= 3 && NormalizeEpithet(x.Epithet).Contains(epithet))));
     }
 
     // 2人目以降は後から追加された神装のイラストレーターで、紹介画像には載らないため、1人目だけを比べる
@@ -403,7 +492,8 @@ public static partial class HeroInfoExtractor
     {
         using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT coalesce(name, ''), coalesce(pure_name, ''), coalesce(epithet, ''), coalesce(illustrator, ''), id, coalesce(skills, '') FROM heroes
+            SELECT coalesce(name, ''), coalesce(pure_name, ''), coalesce(epithet, ''), coalesce(illustrator, ''), id, coalesce(skills, ''),
+                coalesce(special_type, ''), coalesce(how_to_get, '') FROM heroes
             WHERE weapon_type = @weaponType AND move_type = @moveType AND coalesce(name, '') NOT LIKE '%(敵)'
             """;
         command.Parameters.AddWithValue("@weaponType", hero.WeaponType);
@@ -418,6 +508,8 @@ public static partial class HeroInfoExtractor
                 {
                     Id = reader.GetInt64(4),
                     Skills = reader.GetString(5),
+                    SpecialType = reader.GetString(6),
+                    HowToGet = reader.GetString(7),
                 });
         }
         return heroes;

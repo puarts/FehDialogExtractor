@@ -26,6 +26,7 @@ public sealed class HeroReferenceData
     private readonly Dictionary<string, Character> _characters = [];
 
     private readonly Dictionary<string, (string Name, string Type)> _skills = [];
+    private readonly HashSet<string> _skillParts = [];
 
     private sealed record Character(string Name, HashSet<string> Origins);
 
@@ -101,7 +102,7 @@ public sealed class HeroReferenceData
     /// <param name="type">分からない場合は空</param>
     internal HeroSkill? FindSimilarSkill(string name, string type)
     {
-        // 「攻撃速さの～」と「攻撃守備の～」、「～3」と「～4」のような違いは、読み間違いではなく別のスキル
+        // 「攻撃速さの～」と「攻撃守備の～」、「～3」と「～4」、「初撃～」と「追撃～」のような違いは、読み間違いではなく別のスキル
         var normalized = NormalizeSkillName(name);
         var stats = GetStatCharacters(normalized);
         var nearest = FindNearest(normalized, _skills
@@ -110,7 +111,19 @@ public sealed class HeroReferenceData
         return nearest.Count == 1 && _skills[nearest[0]] is var skill ? new HeroSkill(skill.Name, skill.Type, true) : null;
     }
 
-    internal void AddSkill(string name, string type) => _skills.TryAdd(NormalizeSkillName(name), (name, type));
+    internal void AddSkill(string name, string type)
+    {
+        if (_skills.TryAdd(NormalizeSkillName(name), (name, type)))
+            AddSkillParts(name);
+    }
+
+    /// <summary>「霹靂閃電・追撃鼓動」のような名前のうち、登録済みのスキルの「・」の前後にも現れる部分の数を返す。</summary>
+    internal int CountKnownParts(string name) => GetSkillParts(name).Count(_skillParts.Contains);
+
+    private void AddSkillParts(string name) => _skillParts.UnionWith(GetSkillParts(name));
+
+    private static IEnumerable<string> GetSkillParts(string name) =>
+        SkillName.Normalize(name).Split('・') is { Length: > 1 } parts ? parts.Select(NormalizeSkillName).Where(x => x != "") : [];
 
     /// <summary>「・」と「·」、「撃」と「擊」のような表記の違いを無視して比べるための文字列を返す。</summary>
     internal static string NormalizeSkillName(string name) =>
@@ -124,7 +137,7 @@ public sealed class HeroReferenceData
     }
 
     private static string GetStatCharacters(string name) =>
-        string.Concat(name.Where(x => "攻撃速さ守備魔防大真+".Contains(x) || char.IsDigit(x)));
+        string.Concat(name.Where(x => "攻撃速さ守備魔防大真初追近遠+".Contains(x) || char.IsDigit(x)));
 
     /// <summary>DBの pure_name（「|ルフレ女|」「|マルス|ルキナ|」など）に、画像から読んだ名前が含まれるかを返す。</summary>
     internal static bool ContainsPureName(string dbPureName, string pureName)
@@ -261,8 +274,8 @@ public sealed class HeroReferenceData
         // 聖印など、英雄が習得しない種類は除く
         foreach (var row in ReadRows(path, "SELECT name, type FROM skills"))
         {
-            if (HeroSkillReader.TypeOrder.Contains(row[1]) && NormalizeSkillName(row[0]) is { Length: > 0 } key)
-                _skills.TryAdd(key, (SkillName.Normalize(row[0]), row[1]));
+            if (HeroSkillReader.TypeOrder.Contains(row[1]) && NormalizeSkillName(row[0]) != "")
+                AddSkill(SkillName.Normalize(row[0]), row[1]);
         }
     }
 

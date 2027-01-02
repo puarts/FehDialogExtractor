@@ -1,7 +1,10 @@
 namespace FehOcr.Common;
 
 /// <summary>比較用の縮小画像（Pixels）を添えたキャプチャ画像。Name は保存時のファイル名（拡張子なし）。</summary>
-internal sealed record CapturedFrame(byte[] Bytes, byte[] Pixels, string Name);
+internal sealed record CapturedFrame(byte[] Bytes, byte[] Pixels, string Name)
+{
+    public ImageSource ToImage() => new(Name + ".png", Bytes);
+}
 
 /// <summary>連続するフレームから、しばらく静止していた場面を1枚ずつ選ぶ。</summary>
 internal sealed class StableFrameSelector

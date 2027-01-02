@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Text.RegularExpressions;
+using FehOcr.Common;
 using SnippingToolOcr;
 
 namespace FehVideoOcr;
@@ -10,10 +11,14 @@ public sealed record HeroSkill(string Name, string Type, bool IsKnown)
     /// <summary>読み間違いの可能性など、利用者に確認してほしい点。なければ空。</summary>
     public string Note { get; init; } = "";
 
-    public string ImagePath { get; init; } = "";
+    /// <summary>スキルが表示されていた画像。</summary>
+    public ImageSource? Image { get; init; }
 
     /// <summary>奥義の発動カウント。奥義でない場合や読み取れない場合は -1。</summary>
     public int Count { get; init; } = -1;
+
+    /// <summary>名前を何通りかに読んだ結果。それぞれ、アイコンの読み間違いを除いた候補を優先順に並べたもの。</summary>
+    internal IReadOnlyList<IReadOnlyList<string>> Readings { get; init; } = [];
 
     /// <summary>名前の下に表示された説明文の行。</summary>
     public IReadOnlyList<Line> DescriptionLines { get; init; } = [];
@@ -30,6 +35,9 @@ internal static partial class HeroSkillReader
 
     // スキル名は画面の左側から始まる。右側から始まる行は、名前の途中からか、背景の戦闘画面の文字を読んだもの
     private const float MaxNameLeftRatio = 0.35f;
+
+    // 同じ結果がこの回数以上あれば、読み間違いではないとみなす
+    private const int MinStableCount = 3;
 
     private static readonly float[] s_rereadTextHeights = [30, 45, 90];
 
@@ -103,9 +111,9 @@ internal static partial class HeroSkillReader
         return candidates.Where(x => x != "").Distinct().ToList();
     }
 
-    public static List<HeroSkill> Read(string imagePath, IReadOnlyList<Line> lines, Ocr ocr, HeroReferenceData? referenceData)
+    public static List<HeroSkill> Read(ImageSource source, IReadOnlyList<Line> lines, Ocr ocr, HeroReferenceData? referenceData)
     {
-        using var image = new Bitmap(imagePath);
+        using var image = source.OpenBitmap();
         var skills = new List<HeroSkill>();
         foreach (var (text, bounds, type, descriptionLines) in ReadNameLines(lines))
         {
@@ -138,7 +146,8 @@ internal static partial class HeroSkillReader
             skills.Add(skill with
             {
                 Type = skillType,
-                ImagePath = imagePath,
+                Image = source,
+                Readings = readings,
                 Count = skillType == "奥義" && counts.Count > 0 ? counts.GroupBy(x => x).MaxBy(x => x.Count())!.Key : -1,
                 DescriptionLines = descriptionLines,
             });
@@ -159,7 +168,11 @@ internal static partial class HeroSkillReader
     /// </summary>
     internal static HeroSkill Decide(IReadOnlyList<IReadOnlyList<string>> readings, string type, HeroReferenceData? referenceData)
     {
-        var top = readings.Select(x => x[0]).GroupBy(HeroReferenceData.NormalizeSkillName).MaxBy(x => x.Count())!;
+        var groups = readings.Select(x => x[0]).GroupBy(HeroReferenceData.NormalizeSkillName).OrderByDescending(x => x.Count()).ToList();
+        var top = groups[0];
+        // 読み取り結果がばらつく場合は、「霹靂閃電・追撃鼓動」のように「・」の前後が登録済みのスキルにもあるものを優先する
+        if (top.Count() < MinStableCount && referenceData != null)
+            top = groups.MaxBy(x => referenceData.CountKnownParts(x.First()))!;
         var name = top.First();
         var known = readings.Select(x => referenceData?.FindSkill(x)).FirstOrDefault(x => x != null);
         if (known != null && (top.Count() == 1 || !IsExtendedName(top.Key, HeroReferenceData.NormalizeSkillName(known.Name))))
@@ -167,7 +180,8 @@ internal static partial class HeroSkillReader
 
         var similar = referenceData?.FindSimilarSkill(name, type);
         // 登録済みの名前に文字が加わっているものは、2回同じに読めれば新しいスキルとする
-        var isStable = top.Count() >= (similar != null && IsExtendedName(top.Key, HeroReferenceData.NormalizeSkillName(similar.Name)) ? 2 : 3);
+        var isStable = top.Count() * 2 >= readings.Count
+            && top.Count() >= (similar != null && IsExtendedName(top.Key, HeroReferenceData.NormalizeSkillName(similar.Name)) ? 2 : MinStableCount);
         if (similar != null && !isStable)
             return similar with { Note = $"「{name}」と読み取りましたが、登録済みの「{similar.Name}」とみなしました" };
         return new HeroSkill(name, type, false)
@@ -193,7 +207,7 @@ internal static partial class HeroSkillReader
     }
 
     /// <summary>複数の画像から読んだスキルをまとめ、DBに登録する順に並べる。</summary>
-    public static List<HeroSkill> Merge(IEnumerable<HeroSkill> skills)
+    public static List<HeroSkill> Merge(IEnumerable<HeroSkill> skills, HeroReferenceData? referenceData = null)
     {
         var groups = new List<List<HeroSkill>>();
         foreach (var skill in skills)
@@ -206,15 +220,44 @@ internal static partial class HeroSkillReader
                 group.Add(skill);
         }
         return groups
-            .Select(x => x.OrderByDescending(y => y.IsKnown).ThenByDescending(y => x.Count(z => z.Name == y.Name)).First() is var best && best.Count < 0
-                ? best with { Count = x.Max(y => y.Count) }
-                : best)
+            .Select(x => MergeGroup(x, referenceData))
             .OrderBy(x => Array.IndexOf(TypeOrder, x.Type))
             .ToList();
     }
 
-    public static bool IsSameSkill(HeroSkill a, HeroSkill b) => a.Name == b.Name
-        || (a.Type == b.Type && !(a.IsKnown && b.IsKnown) && HeroReferenceData.IsMisreadSkillName(a.Name, b.Name));
+    private static HeroSkill MergeGroup(List<HeroSkill> group, HeroReferenceData? referenceData)
+    {
+        var best = group.OrderByDescending(x => x.IsKnown).ThenByDescending(x => group.Count(y => y.Name == x.Name)).First();
+        // 画像ごとに決めた名前ではなく、すべての画像の読み取り結果を合わせて決め直す
+        if (group.Count > 1 && !group.Any(IsExactlyKnown) && group.All(x => x.Readings.Count > 0))
+        {
+            var decided = Decide(group.SelectMany(x => x.Readings).ToList(), best.Type, referenceData);
+            best = (group.FirstOrDefault(x => x.Name == decided.Name) ?? best) with
+            {
+                Name = decided.Name,
+                Type = decided.Type,
+                IsKnown = decided.IsKnown,
+                Note = decided.Note,
+            };
+        }
+        return best.Count < 0 ? best with { Count = group.Max(x => x.Count) } : best;
+    }
+
+    // 登録済みの名前をそのまま読めたもの。似た名前に直した場合は Note が付く
+    private static bool IsExactlyKnown(HeroSkill skill) => skill.IsKnown && skill.Note == "";
+
+    public static bool IsSameSkill(HeroSkill a, HeroSkill b)
+    {
+        if (a.Name == b.Name)
+            return true;
+        if (a.Type != b.Type || (IsExactlyKnown(a) && IsExactlyKnown(b)))
+            return false;
+        // 決めた名前が違っても、読み取り結果のどれかが似ていれば同じスキルとみなす
+        return GetNames(a).Any(x => GetNames(b).Any(y => HeroReferenceData.IsMisreadSkillName(x, y)));
+
+        static IEnumerable<string> GetNames(HeroSkill skill) =>
+            skill.Readings.Count == 0 ? [skill.Name] : skill.Readings.Select(x => x[0]).Distinct();
+    }
 
     // 「A」だけの行や「35」のような数字だけの行は、スキル名ではなくアイコン
     [GeneratedRegex(@"[\p{IsHiragana}\p{IsKatakana}\p{IsCJKUnifiedIdeographs}]{2}|[A-Za-z]{3}")]

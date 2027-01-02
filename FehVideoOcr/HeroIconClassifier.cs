@@ -4,6 +4,7 @@ using Emgu.CV;
 using Emgu.CV.CvEnum;
 using Emgu.CV.Structure;
 
+using FehOcr.Common;
 namespace FehVideoOcr;
 
 /// <summary>アイコンの判定結果。Score は相関係数（最大1）。</summary>
@@ -99,12 +100,12 @@ public sealed class HeroIconClassifier : IDisposable
         }
     }
 
-    /// <param name="imagePath">キャプチャ画像</param>
+    /// <param name="source">キャプチャ画像</param>
     /// <param name="nameBounds">画像内のキャラクター名の範囲</param>
-    public (IconMatch Weapon, IconMatch Move) Classify(string imagePath, RectangleF nameBounds)
+    public (IconMatch Weapon, IconMatch Move) Classify(ImageSource source, RectangleF nameBounds)
     {
         var height = nameBounds.Height;
-        using var region = LoadNormalizedRegion(imagePath, nameBounds, RectangleF.FromLTRB(
+        using var region = LoadNormalizedRegion(source, nameBounds, RectangleF.FromLTRB(
             // OCRがアイコンまで名前の一部として読むことがあるので、名前の末尾も含めて探す
             nameBounds.Right - height * 1.3f,
             nameBounds.Top - height * 0.6f,
@@ -116,17 +117,17 @@ public sealed class HeroIconClassifier : IDisposable
     }
 
     /// <summary>画像の右上にある、伝承英雄・神階英雄のシーズンアイコンを探す。</summary>
-    public IconMatch ClassifySeason(string imagePath, RectangleF nameBounds)
+    public IconMatch ClassifySeason(ImageSource source, RectangleF nameBounds)
     {
-        using var region = LoadNormalizedRegion(imagePath, nameBounds, RectangleF.FromLTRB(
+        using var region = LoadNormalizedRegion(source, nameBounds, RectangleF.FromLTRB(
             nameBounds.X + nameBounds.Width / 2, 0, float.MaxValue, nameBounds.Top * 0.35f));
         return region is null ? new IconMatch("", 0) : FindBest(region, _seasonIcons);
     }
 
     /// <summary>指定した範囲を切り出し、キャラクター名の高さが一定になるように拡大・縮小する。範囲が画像の外なら null を返す。</summary>
-    private static Mat? LoadNormalizedRegion(string imagePath, RectangleF nameBounds, RectangleF area)
+    private static Mat? LoadNormalizedRegion(ImageSource source, RectangleF nameBounds, RectangleF area)
     {
-        using var image = LoadImage(imagePath, ImreadModes.ColorBgr);
+        using var image = LoadImage(source, ImreadModes.ColorBgr);
         area.Intersect(new RectangleF(PointF.Empty, image.Size));
         // 位置と幅を別々に丸めると、画像の外に1ピクセルはみ出すことがある
         var region = Rectangle.Intersect(Rectangle.Round(area), new Rectangle(Point.Empty, image.Size));
@@ -175,15 +176,14 @@ public sealed class HeroIconClassifier : IDisposable
             icons.Add(new IconTemplate(type, Path.Combine(directory, fileName + ".png"), minScale, maxScale, innerRatio));
     }
 
-    // CvInvoke.Imread は日本語を含むパスを開けないことがあるため、バイト列から読み込む
-    private static Mat LoadImage(string path, ImreadModes mode)
+    private static Mat LoadImage(ImageSource source, ImreadModes mode)
     {
         var image = new Mat();
-        CvInvoke.Imdecode(File.ReadAllBytes(path), mode, image);
+        CvInvoke.Imdecode(source.ReadBytes(), mode, image);
         if (!image.IsEmpty)
             return image;
         image.Dispose();
-        throw new InvalidDataException($"画像を読み込めませんでした: {path}");
+        throw new InvalidDataException($"画像を読み込めませんでした: {source.Name}");
     }
 
     private sealed class IconTemplate : IDisposable
